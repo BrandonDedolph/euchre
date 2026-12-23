@@ -235,35 +235,44 @@ func decide(p *AI, g *engine.Game) engine.Action {
 	return engine.CallTrumpAction{PlayerIdx: seat, Suit: d.CallSuit, Alone: d.Alone}
 }
 
-func TestFindLoneDefender(t *testing.T) {
-	// Dealer 3, seat 1 alone, so seat 3 sits out and seats 0 and 2 defend.
-	base := view{Dealer: 3, Maker: 1, Alone: true}
-	play := func(seats ...int) (out []engine.PlayedCard) {
-		for i, s := range seats {
-			out = append(out, engine.PlayedCard{Player: s, Card: cards("9S 10S QS")[i]})
-		}
-		return out
-	}
-	tests := []struct {
-		name string
-		seat int
-		cur  []engine.PlayedCard
-		hist []engine.PlayedCard
-		want int
-	}{
-		{"both defending", 2, play(0, 1), nil, -1},
-		{"seat 0 skipped", 1, nil, nil, 2},
-		{"seat 2 missing from a finished trick", 0, nil, play(0, 1), 0},
-		{"full three-handed trick", 0, nil, play(0, 1, 2), -1},
-	}
-	for _, tt := range tests {
-		v := base
-		v.Seat, v.Current = tt.seat, tt.cur
-		if tt.hist != nil {
-			v.History = []engine.TrickResult{{Cards: tt.hist}}
-		}
-		if got := v.findLoneDefender(); got != tt.want {
-			t.Errorf("%s: got %d, want %d", tt.name, got, tt.want)
+// TestObserveLoneDefender checks the planner knows about a lone defender only
+// when one has actually declared, whichever seat dealt or called.
+func TestObserveLoneDefender(t *testing.T) {
+	for dealer := 0; dealer < 4; dealer++ {
+		for maker := 0; maker < 4; maker++ {
+			for _, defend := range []bool{false, true} {
+				c := engine.DefaultGameConfig()
+				c.Dealer = dealer
+				c.Rules.AllowDefendAlone = true
+				g := engine.NewGame(c)
+				if err := g.StartRound(); err != nil {
+					t.Fatal(err)
+				}
+				apply := func(a engine.Action) {
+					t.Helper()
+					if err := g.ApplyAction(a); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for g.CurrentPlayer() != maker {
+					apply(engine.PassAction{PlayerIdx: g.CurrentPlayer()})
+				}
+				apply(engine.OrderUpAction{PlayerIdx: maker, Alone: true})
+				apply(engine.DiscardAction{PlayerIdx: dealer, Card: g.Hand(dealer)[0]})
+				want := -1
+				if defend {
+					want = g.CurrentPlayer()
+					apply(engine.DefendAloneAction{PlayerIdx: want})
+				}
+				for g.Phase() == engine.PhaseDefendAlone {
+					apply(engine.PassAction{PlayerIdx: g.CurrentPlayer()})
+				}
+				for seat := 0; seat < 4; seat++ {
+					if got := observe(engine.NewGameState(g), seat).LoneDefender; got != want {
+						t.Errorf("dealer %d maker %d seat %d: lone defender %d, want %d", dealer, maker, seat, got, want)
+					}
+				}
+			}
 		}
 	}
 }

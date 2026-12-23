@@ -153,6 +153,12 @@ func (r *Round) IsAlone() bool {
 	return r.alone
 }
 
+// AloneDefender returns the player defending alone (-1 if none). The declaration
+// is made openly, so every seat may know it.
+func (r *Round) AloneDefender() int {
+	return r.aloneDefender
+}
+
 // CurrentPlayer returns whose turn it is
 func (r *Round) CurrentPlayer() int {
 	switch r.phase {

@@ -34,7 +34,7 @@ type view struct {
 	Trump        engine.Suit
 	Maker        int
 	Alone        bool
-	LoneDefender int // -1 if none is apparent from the play
+	LoneDefender int // -1 if none
 	History      []engine.TrickResult
 	Current      []engine.PlayedCard
 }
@@ -57,49 +57,11 @@ func observe(state *engine.GameState, seat int) view {
 	if r := state.Round(); r != nil {
 		v.Maker = r.Maker()
 		v.Alone = r.IsAlone()
+		v.LoneDefender = r.AloneDefender()
 		v.History = r.TrickHistory()
 		v.Current = r.CurrentTrick()
 	}
-	v.LoneDefender = v.findLoneDefender()
 	return v
-}
-
-// findLoneDefender works out from the first trick whether a defender was
-// skipped, which means their partner is defending alone.
-func (v *view) findLoneDefender() int {
-	if !v.Alone {
-		return -1
-	}
-	first := v.Current
-	if len(v.History) > 0 {
-		first = v.History[0].Cards
-	}
-	next := (v.Dealer + 1) % 4
-	skipped := func(until int) int {
-		for ; next != until; next = (next + 1) % 4 {
-			if engine.Team(next) != engine.Team(v.Maker) {
-				return engine.Partner(next)
-			}
-		}
-		next = (next + 1) % 4
-		return -1
-	}
-	for _, pc := range first {
-		if d := skipped(pc.Player); d >= 0 {
-			return d
-		}
-	}
-	if len(v.History) == 0 {
-		return skipped(v.Seat)
-	}
-	// A finished trick has three cards unless a defender sat out too.
-	if len(first) < 3 {
-		if engine.Team(next) == engine.Team(v.Maker) {
-			next = (next + 1) % 4
-		}
-		return engine.Partner(next)
-	}
-	return -1
 }
 
 func (v *view) orderedUp() bool {

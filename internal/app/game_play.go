@@ -383,9 +383,9 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			if lastRound.WasEuchred {
 				if yourTeamMade {
-					roundMsg = "Euchred! Opponents score 2 points."
+					roundMsg = fmt.Sprintf("Euchred! Opponents score %d points.", lastRound.DefendPoints)
 				} else {
-					roundMsg = "You euchred them! +2 points!"
+					roundMsg = fmt.Sprintf("You euchred them! +%d points!", lastRound.DefendPoints)
 				}
 			} else if lastRound.MakerTricks == 5 {
 				if yourTeamMade {
