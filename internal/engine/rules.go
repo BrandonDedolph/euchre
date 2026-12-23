@@ -19,7 +19,7 @@ package engine
 type Rules struct {
 	StickTheDealer   bool // round 2: dealer may not pass; must call trump
 	AllowDefendAlone bool // defenders may go alone for 4 points on a euchre
-	AllowMisdeal     bool // if all pass round 2 (and not stick-the-dealer), re-deal with SAME dealer, no score
+	AllowMisdeal     bool // if all pass round 2 (and not stick-the-dealer), throw in the hand: no score, next dealer deals
 }
 
 // DefaultRules returns the standard rule configuration.

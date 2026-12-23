@@ -36,9 +36,22 @@ func (t Tab) String() string {
 	}
 }
 
+// shortString is the tab label for narrow terminals.
+func (t Tab) shortString() string {
+	switch t {
+	case TabTrumpHierarchy:
+		return "Trump"
+	case TabBasicRules:
+		return "Rules"
+	default:
+		return t.String()
+	}
+}
+
 // QuickReference shows the rules quick reference
 type QuickReference struct {
 	activeTab Tab
+	scroll    int
 	width     int
 	height    int
 }
@@ -59,7 +72,13 @@ func (q *QuickReference) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		q.width = msg.Width
 		q.height = msg.Height
+		q.scroll = clampScroll(q.scroll, q.maxScroll())
 	case tea.KeyMsg:
+		if d := scrollDelta(msg.String()); d != 0 {
+			q.scroll = clampScroll(q.scroll+d, q.maxScroll())
+			return q, nil
+		}
+		previousTab := q.activeTab
 		switch msg.String() {
 		case "q", "esc":
 			return q, Navigate(ScreenMainMenu)
@@ -84,6 +103,9 @@ func (q *QuickReference) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "4":
 			q.activeTab = TabBidding
 		}
+		if q.activeTab != previousTab {
+			q.scroll = 0 // every tab starts at its top
+		}
 	}
 
 	return q, nil
@@ -91,87 +113,86 @@ func (q *QuickReference) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // View implements tea.Model
 func (q *QuickReference) View() string {
-	width := q.width
-	height := q.height
-	if width == 0 {
-		width = 80
-	}
-	if height == 0 {
-		height = 30
-	}
-
-	// Header: title + tabs (fixed at top)
-	title := theme.Current.Title.Render("Euchre Quick Reference")
-	tabBar := q.renderTabBar()
-	header := lipgloss.PlaceHorizontal(width, lipgloss.Center, title) + "\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, tabBar)
-	headerHeight := lipgloss.Height(header)
-
-	// Footer: help text (fixed at bottom)
-	help := theme.Current.Help.Render("←/→: Switch tabs • 1-4: Jump to tab • Esc: Back")
-	footer := lipgloss.PlaceHorizontal(width, lipgloss.Center, help)
-	footerHeight := lipgloss.Height(footer)
-
-	// Content area: fills remaining space
-	contentHeight := height - headerHeight - footerHeight - 2 // 2 for spacing
-
-	// Render active panel content
-	var panelContent string
-	switch q.activeTab {
-	case TabTrumpHierarchy:
-		panelContent = q.renderTrumpPanel()
-	case TabBasicRules:
-		panelContent = q.renderBasicRulesPanel()
-	case TabScoring:
-		panelContent = q.renderScoringPanel()
-	case TabBidding:
-		panelContent = q.renderBiddingPanel()
-	}
-
-	// Wrap content in panel box
-	contentBox := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#3498DB")).
-		Padding(0, 1).
-		Render(panelContent)
-
-	// Center horizontally, but anchor to the top of the middle area. Tabs have
-	// different content heights; top-anchoring keeps the box's top edge fixed so
-	// it doesn't jump up and down as you switch tabs.
-	centeredContent := lipgloss.Place(width, contentHeight, lipgloss.Center, lipgloss.Top, contentBox)
-
-	// Assemble: header at top, content in middle, footer at bottom
-	return header + "\n" + centeredContent + "\n" + footer
+	width, height := screenSize(q.width, q.height)
+	header, body, footer, _ := q.layout(width, height)
+	return pageScreen(width, height, header, body, footer)
 }
 
-// renderTabBar renders the tab navigation bar
-func (q *QuickReference) renderTabBar() string {
-	var tabs []string
+// maxScroll returns how far the active tab can scroll at the current size.
+func (q *QuickReference) maxScroll() int {
+	_, _, _, maxOffset := q.layout(screenSize(q.width, q.height))
+	return maxOffset
+}
 
-	activeStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#FFFFFF")).
-		Background(lipgloss.Color("#3498DB")).
-		Bold(true).
-		Padding(0, 2)
+// layout renders the page parts, along with the tab's maximum scroll offset. The
+// title and tabs stay put; only the inside of the panel scrolls.
+func (q *QuickReference) layout(width, height int) (header, body, footer string, maxOffset int) {
+	header = lipgloss.JoinVertical(lipgloss.Center,
+		theme.Current.Primary.Bold(true).Render("Euchre Quick Reference"),
+		"",
+		q.renderTabBar(width))
 
-	inactiveStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#7F8C8D")).
-		Padding(0, 2)
-
-	for i := Tab(0); i < TabCount; i++ {
-		label := fmt.Sprintf("%d. %s", i+1, i.String())
-		if i == q.activeTab {
-			tabs = append(tabs, activeStyle.Render(label))
-		} else {
-			tabs = append(tabs, inactiveStyle.Render(label))
-		}
+	panelWidth := width - 4 // border + horizontal padding
+	var panel string
+	switch q.activeTab {
+	case TabTrumpHierarchy:
+		panel = q.renderTrumpPanel(panelWidth)
+	case TabBasicRules:
+		panel = q.renderBasicRulesPanel(panelWidth)
+	case TabScoring:
+		panel = q.renderScoringPanel(panelWidth)
+	case TabBidding:
+		panel = q.renderBiddingPanel()
 	}
 
-	return lipgloss.JoinHorizontal(lipgloss.Center, tabs...)
+	rows := max(height-lipgloss.Height(header)-3, 1) // panel border + footer
+	window, hint, maxOffset := fitScroll(panel, rows, q.scroll)
+	body = lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(theme.ColBlue).
+		Padding(0, 1).
+		Render(window)
+
+	help := "←/→: Switch tabs • 1-4: Jump to tab • Esc: Back"
+	if hint != "" {
+		body = lipgloss.JoinVertical(lipgloss.Center, body, hint)
+		help = "←/→ or 1-4: Switch tabs • ↑/↓: Scroll • Esc: Back"
+	}
+	return header, body, theme.Current.Help.Render(help), maxOffset
+}
+
+// renderTabBar renders the tab navigation bar, with shorter labels when the full
+// ones don't fit.
+func (q *QuickReference) renderTabBar(width int) string {
+	activeStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#FFFFFF")).
+		Background(theme.ColBlue).
+		Bold(true)
+	inactiveStyle := theme.Current.Muted
+
+	bar := func(label func(Tab) string) string {
+		var tabs []string
+		for i := Tab(0); i < TabCount; i++ {
+			text := fmt.Sprintf("%d. %s", i+1, label(i))
+			// Brackets mark the active tab without relying on color; they take
+			// the place of padding so the bar never shifts.
+			if i == q.activeTab {
+				tabs = append(tabs, activeStyle.Render("[ "+text+" ]"))
+			} else {
+				tabs = append(tabs, inactiveStyle.Render("  "+text+"  "))
+			}
+		}
+		return lipgloss.JoinHorizontal(lipgloss.Center, tabs...)
+	}
+
+	if full := bar(Tab.String); lipgloss.Width(full) <= width {
+		return full
+	}
+	return bar(Tab.shortString)
 }
 
 // renderTrumpPanel renders the trump hierarchy with actual cards
-func (q *QuickReference) renderTrumpPanel() string {
+func (q *QuickReference) renderTrumpPanel(width int) string {
 	header := theme.Current.Primary.Bold(true).Render("Trump Card Hierarchy")
 	subtitle := theme.Current.Muted.Render("When Hearts (♥) is trump:")
 
@@ -215,7 +236,7 @@ func (q *QuickReference) renderTrumpPanel() string {
 	orderArrow := arrowStyle.Render("HIGHEST ──────────────────────────────▶ LOWER")
 
 	// Key concepts box
-	conceptsBox := q.renderConceptsBox()
+	conceptsBox := q.renderConceptsBox(width)
 
 	return lipgloss.JoinVertical(lipgloss.Center,
 		header,
@@ -232,7 +253,7 @@ func (q *QuickReference) renderTrumpPanel() string {
 }
 
 // renderConceptsBox renders key bower concepts
-func (q *QuickReference) renderConceptsBox() string {
+func (q *QuickReference) renderConceptsBox(width int) string {
 	borderStyle := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color("#9B59B6")).
@@ -243,11 +264,14 @@ func (q *QuickReference) renderConceptsBox() string {
 		theme.Current.CardRed.Render("Left Bower") + "  = Jack of SAME COLOR as trump\n" +
 		theme.Current.Muted.Render("              (counts as trump, not its printed suit!)")
 
+	if room := width - 4; lipgloss.Width(content) > room { // border + padding
+		content = lipgloss.NewStyle().Width(max(room, 10)).Render(content)
+	}
 	return borderStyle.Render(content)
 }
 
 // renderBasicRulesPanel renders basic rules with position diagram
-func (q *QuickReference) renderBasicRulesPanel() string {
+func (q *QuickReference) renderBasicRulesPanel(width int) string {
 	header := theme.Current.Primary.Bold(true).Render("Basic Rules")
 
 	// Player position diagram
@@ -264,9 +288,10 @@ func (q *QuickReference) renderBasicRulesPanel() string {
 • Highest card wins trick
 • First to 10 points wins`
 
-	leftCol := lipgloss.NewStyle().Width(24).Render(rulesLeft)
-	rightCol := lipgloss.NewStyle().Width(24).Render(rulesRight)
-	rulesRow := lipgloss.JoinHorizontal(lipgloss.Top, leftCol, "    ", rightCol)
+	rulesRow := lipgloss.JoinHorizontal(lipgloss.Top, rulesLeft, "    ", rulesRight)
+	if lipgloss.Width(rulesRow) > width {
+		rulesRow = lipgloss.JoinVertical(lipgloss.Left, rulesLeft, rulesRight)
+	}
 
 	// Card deck info
 	deckHeader := theme.Current.Secondary.Bold(true).Render("The Deck")
@@ -315,13 +340,13 @@ func (q *QuickReference) renderPositionDiagram() string {
 }
 
 // renderScoringPanel renders scoring as a table
-func (q *QuickReference) renderScoringPanel() string {
+func (q *QuickReference) renderScoringPanel(width int) string {
 	header := theme.Current.Primary.Bold(true).Render("Scoring")
 
 	// Table styles
 	bc := lipgloss.NewStyle().Foreground(lipgloss.Color("#7F8C8D"))
 	headerStyle := theme.Current.Secondary.Bold(true)
-	cellStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#FFF8E7"))
+	cellStyle := theme.Current.Body
 	pointsStyle := theme.Current.Success.Bold(true)
 
 	// Making team table
@@ -340,13 +365,18 @@ func (q *QuickReference) renderScoringPanel() string {
 		bc.Render("│") + headerStyle.Render(" Result                   ") + bc.Render("│") + headerStyle.Render(" Points ") + bc.Render("│") + "\n" +
 		bc.Render("├──────────────────────────┼────────┤") + "\n" +
 		bc.Render("│") + cellStyle.Render(" Euchre (makers < 3)      ") + bc.Render("│") + pointsStyle.Render("   2    ") + bc.Render("│") + "\n" +
+		bc.Render("│") + cellStyle.Render(" Euchre, defending alone* ") + bc.Render("│") + pointsStyle.Render("   4    ") + bc.Render("│") + "\n" +
 		bc.Render("└──────────────────────────┴────────┘")
 
 	// Side-by-side layout
 	leftTable := lipgloss.JoinVertical(lipgloss.Left, makingHeader, makingTable)
 	rightTable := lipgloss.JoinVertical(lipgloss.Left, defendingHeader, defendingTable)
 
-	tables := lipgloss.JoinHorizontal(lipgloss.Top, leftTable, "   ", rightTable)
+	tables := lipgloss.JoinHorizontal(lipgloss.Top, leftTable, "  ", rightTable)
+	if lipgloss.Width(tables) > width {
+		tables = lipgloss.JoinVertical(lipgloss.Left, leftTable, "", rightTable)
+	}
+	loneNote := theme.Current.Muted.Render("* Optional rule: one defender takes on a lone maker")
 
 	// Win condition
 	winBox := lipgloss.NewStyle().
@@ -359,6 +389,7 @@ func (q *QuickReference) renderScoringPanel() string {
 		header,
 		"",
 		tables,
+		loneNote,
 		"",
 		winBox,
 	)
@@ -396,11 +427,20 @@ If ordered up:
 	round2Header := theme.Current.Secondary.Bold(true).Render("Round 2: Call Suit")
 	round2Text := `If all pass in Round 1:
   • Name ANY other suit as trump
-  • Or pass again`
+  • Or pass again (see below)
+
+If all pass in Round 2:
+  • The hand is thrown in, with no score
+  • The deal passes to the left
+
+` + theme.Current.Warning.Render("Stick the Dealer") + ` (optional rule):
+  • The dealer can't pass in Round 2
+    and must name a suit`
 
 	// Going alone section
 	aloneHeader := theme.Current.Accent.Bold(true).Render("Going Alone")
 	aloneText := `• Your partner sits out
+• The player on your left leads
 • Win all 5 = ` + theme.Current.Success.Render("4 points") + `
   (instead of 2)`
 

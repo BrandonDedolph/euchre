@@ -91,6 +91,10 @@ type VisualElement struct {
 	LeftLabel  string
 	RightLabel string
 
+	// For comparisons - how many of Cards belong to the left side. Zero means
+	// "split evenly", which suits hand-written one-against-one comparisons.
+	LeftCount int
+
 	// For grid layout - number of cards per row
 	CardsPerRow int
 }
@@ -155,6 +159,7 @@ func NewCardComparisonVisual(leftCards, rightCards []engine.Card, leftLabel, rig
 		Trump:      trump,
 		LeftLabel:  leftLabel,
 		RightLabel: rightLabel,
+		LeftCount:  len(leftCards),
 	}
 }
 
@@ -194,13 +199,13 @@ func NewTrumpHierarchyVisual(trump engine.Suit) *VisualElement {
 	}
 
 	cards := []engine.Card{
-		{Suit: trump, Rank: engine.Jack},          // Right Bower
-		{Suit: leftBowerSuit, Rank: engine.Jack},  // Left Bower
-		{Suit: trump, Rank: engine.Ace},           // Ace
-		{Suit: trump, Rank: engine.King},          // King
-		{Suit: trump, Rank: engine.Queen},         // Queen
-		{Suit: trump, Rank: engine.Ten},           // 10
-		{Suit: trump, Rank: engine.Nine},          // 9
+		{Suit: trump, Rank: engine.Jack},         // Right Bower
+		{Suit: leftBowerSuit, Rank: engine.Jack}, // Left Bower
+		{Suit: trump, Rank: engine.Ace},          // Ace
+		{Suit: trump, Rank: engine.King},         // King
+		{Suit: trump, Rank: engine.Queen},        // Queen
+		{Suit: trump, Rank: engine.Ten},          // 10
+		{Suit: trump, Rank: engine.Nine},         // 9
 	}
 
 	annotations := []CardAnnotation{

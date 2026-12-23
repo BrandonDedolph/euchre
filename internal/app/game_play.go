@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"math/rand"
 	"strings"
 	"time"
 
@@ -25,8 +26,6 @@ const dealCardDelay = 170 * time.Millisecond // per dealt packet (2 or 3 cards)
 const (
 	shuffleFrameDelay  = 80 * time.Millisecond
 	shuffleTotalFrames = 24
-	trumpFlashDelay    = 200 * time.Millisecond
-	trumpFlashTotal    = 8
 	scoreAnimDelay     = 150 * time.Millisecond
 	scoreAnimTotal     = 10
 	cardPlayDelay      = 60 * time.Millisecond
@@ -66,7 +65,6 @@ type GamePlay struct {
 	// Animation states
 	isShuffling       bool   // Shuffle animation before dealing
 	shuffleStep       int    // Current shuffle animation frame
-	trumpFlashFrames  int    // Frames remaining for trump flash effect
 	scoreAnimFrames   int    // Frames remaining for score animation
 	scoreDelta        [2]int // Score change to animate [team0, team1]
 	previousScores    [2]int // Scores before the animation
@@ -81,6 +79,62 @@ type GamePlay struct {
 	// key). It is an in-place overlay rather than a screen swap so the game in
 	// progress is preserved; any key dismisses it.
 	showHelp bool
+
+	// flowSeq identifies the one outstanding step that moves the game forward
+	// (see schedule); flowPending is true until that step is delivered.
+	flowSeq     int
+	flowPending bool
+
+	// notice is a short-lived message shown in place of the status line. It is
+	// kept apart from message so expiring it can never resurrect stale text.
+	notice    string
+	noticeSeq int
+}
+
+// gameMsg wraps every timer message with the game that scheduled it, so timers
+// left over from an abandoned game are ignored by the next one. seq is non-zero
+// for flow steps, which are dropped unless they are the latest scheduled.
+type gameMsg struct {
+	owner *GamePlay
+	seq   int
+	msg   tea.Msg
+}
+
+// tick is tea.Tick, replaceable so tests can run games on a virtual clock.
+var tick = tea.Tick
+
+// schedule arranges for the single next step that advances the game (dealing, AI
+// turns, trick and round review). Scheduling a step supersedes any earlier one,
+// so two chains can never drive the game at once, and game input stays locked
+// until the step is delivered.
+func (g *GamePlay) schedule(d time.Duration, msg tea.Msg) tea.Cmd {
+	g.flowSeq++
+	g.flowPending = true
+	step := gameMsg{owner: g, seq: g.flowSeq, msg: msg}
+	return tick(d, func(time.Time) tea.Msg { return step })
+}
+
+// animate schedules a purely cosmetic tick that never advances the game.
+func (g *GamePlay) animate(d time.Duration, msg tea.Msg) tea.Cmd {
+	step := gameMsg{owner: g, msg: msg}
+	return tick(d, func(time.Time) tea.Msg { return step })
+}
+
+// humanToAct reports whether the engine is waiting on the human.
+func (g *GamePlay) humanToAct() bool {
+	return g.game.CurrentPlayer() == g.humanPlayer
+}
+
+// acceptsInput reports whether the human may act right now: it is their turn and
+// every animation or delay leading up to it has finished.
+func (g *GamePlay) acceptsInput() bool {
+	return g.humanToAct() && !g.flowPending && !g.isShuffling && !g.isDealing && g.cardFlipFrames <= 0
+}
+
+// mustCall reports whether the human is a stuck dealer who may not pass.
+func (g *GamePlay) mustCall() bool {
+	return g.game.StickTheDealer() && g.game.Phase() == engine.PhaseBidRound2 &&
+		g.humanToAct() && g.game.Dealer() == g.humanPlayer
 }
 
 // rulesFromVariant maps a selected variant's options to the engine's Rules
@@ -123,12 +177,17 @@ func NewGamePlayWithSettings(s GameSettings) *GamePlay {
 	return newGamePlay(rulesFromVariant(variantFromSettings(s)), s.Tutorial, s.Difficulty)
 }
 
+// firstDealer picks the seat that deals first. It is a variable so tests can fix
+// the seating.
+var firstDealer = func() int { return rand.Intn(4) }
+
 // newGamePlay is the shared constructor body. It builds the game from the given
 // engine rules and wires up the human/AI players, animation state, and starts
 // the first round.
 func newGamePlay(rules engine.Rules, tutorial bool, difficulty ai.Difficulty) *GamePlay {
 	config := engine.DefaultGameConfig()
 	config.Rules = rules
+	config.Dealer = firstDealer()
 
 	game := engine.NewGame(config)
 
@@ -153,7 +212,7 @@ func newGamePlay(rules engine.Rules, tutorial bool, difficulty ai.Difficulty) *G
 	}
 
 	// Start the first round (cards are dealt in engine, animation is visual only)
-	game.StartRound()
+	_ = game.StartRound()  // cannot fail on a new game
 	gp.updateDealingView() // Show empty hands initially
 
 	return gp
@@ -162,15 +221,10 @@ func newGamePlay(rules engine.Rules, tutorial bool, difficulty ai.Difficulty) *G
 // Init implements tea.Model
 func (g *GamePlay) Init() tea.Cmd {
 	// Start turn pulse animation
-	pulseCmd := tea.Tick(turnPulseDelay, func(t time.Time) tea.Msg {
-		return turnPulseTickMsg{}
-	})
+	pulseCmd := g.animate(turnPulseDelay, turnPulseTickMsg{})
 
 	if g.isShuffling {
-		shuffleCmd := tea.Tick(shuffleFrameDelay, func(t time.Time) tea.Msg {
-			return shuffleTickMsg{}
-		})
-		return tea.Batch(shuffleCmd, pulseCmd)
+		return tea.Batch(g.schedule(shuffleFrameDelay, shuffleTickMsg{}), pulseCmd)
 	}
 	if g.isDealing {
 		return tea.Batch(g.nextDealCard(), pulseCmd)
@@ -194,6 +248,15 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg := msg.(type) {
+	case gameMsg:
+		if msg.owner != g || (msg.seq != 0 && msg.seq != g.flowSeq) {
+			return g, nil // from an abandoned game, or superseded by a later step
+		}
+		if msg.seq != 0 {
+			g.flowPending = false
+		}
+		return g.Update(msg.msg)
+
 	case tea.WindowSizeMsg:
 		g.width = msg.Width
 		g.height = msg.Height
@@ -203,18 +266,18 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case aiTurnMsg:
 		// AI made a move, add delay before continuing
-		return g, tea.Tick(aiTurnDelay, func(t time.Time) tea.Msg {
-			return aiContinueMsg{}
-		})
+		return g, g.schedule(aiTurnDelay, aiContinueMsg{})
 
 	case aiBidMsg:
 		// AI made a bid, use longer delay so user can follow. The per-seat action
 		// label was already set in processAITurns when the decision was applied.
 		g.message = msg.message
 		g.updateTableView()
-		return g, tea.Tick(aiBidDelay, func(t time.Time) tea.Msg {
-			return aiContinueMsg{}
-		})
+		if g.humanToAct() {
+			// Nothing left to follow: hand over the turn without a delay.
+			return g, g.processAITurns()
+		}
+		return g, g.schedule(aiBidDelay, aiContinueMsg{})
 
 	case aiContinueMsg:
 		// Continue processing AI turns after delay
@@ -224,14 +287,16 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// It's the human's turn - update the display and pre-select a legal card
 		// so pressing Enter always plays a valid card by default.
 		g.selectedCard = g.firstLegalCardIndex()
+		g.notice = ""
 		g.gradeMsg = "" // last move's feedback has run its course
 		g.updateTableView()
 		g.maybeShowTeachable() // idle point: safe to surface a teachable popup
 		return g, nil
 
 	case tempMessageMsg:
-		// Restore the original message after showing a temporary message
-		g.message = msg.originalMsg
+		if msg.seq == g.noticeSeq {
+			g.notice = ""
+		}
 		return g, nil
 
 	case dealCardMsg:
@@ -250,15 +315,14 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			g.tableView.CardFlipFrames = cardFlipTotal
 			g.tableView.CardFlipTotal = cardFlipTotal
 			g.updateTableView()
-			return g, tea.Tick(cardFlipDelay, func(t time.Time) tea.Msg {
-				return cardFlipTickMsg{}
-			})
+			return g, g.schedule(cardFlipDelay, cardFlipTickMsg{})
 		}
 		return g, g.nextDealCard()
 
 	case trickDoneMsg:
 		// Show completed trick and wait for acknowledgment
 		g.waitingForTrickAck = true
+		g.notice = ""
 		g.completedTrick = &msg.result
 		g.tableView.CurrentTrick = msg.result.Cards
 		// Crown the winning card while the player reviews the finished trick.
@@ -286,6 +350,7 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case roundCompleteMsg:
 		// Show round results and wait for acknowledgment
 		g.waitingForRoundAck = true
+		g.notice = ""
 		scores := g.game.Scores()
 
 		// Calculate score delta and start animation
@@ -301,7 +366,7 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// scores, so the history-based result below would show a stale/zero
 		// result. Handle it explicitly with a clear re-deal message.
 		if g.game.IsMisdeal() {
-			g.message = "Throw-in — everyone passed. Re-dealing…"
+			g.message = fmt.Sprintf("Everyone passed, so the hand is thrown in. Next dealer: %s.", g.tableView.PlayerNames[g.game.Dealer()])
 			return g, nil
 		}
 
@@ -318,9 +383,9 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			if lastRound.WasEuchred {
 				if yourTeamMade {
-					roundMsg = "Euchred! Opponents score 2 points."
+					roundMsg = fmt.Sprintf("Euchred! Opponents score %d points.", lastRound.DefendPoints)
 				} else {
-					roundMsg = "You euchred them! +2 points!"
+					roundMsg = fmt.Sprintf("You euchred them! +%d points!", lastRound.DefendPoints)
 				}
 			} else if lastRound.MakerTricks == 5 {
 				if yourTeamMade {
@@ -348,9 +413,7 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Build command for score animation
 		var cmd tea.Cmd
 		if g.scoreAnimFrames > 0 {
-			cmd = tea.Tick(scoreAnimDelay, func(t time.Time) tea.Msg {
-				return scoreAnimTickMsg{}
-			})
+			cmd = g.animate(scoreAnimDelay, scoreAnimTickMsg{})
 		}
 
 		if g.game.IsOver() {
@@ -359,9 +422,7 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				g.message = fmt.Sprintf("%s Game Over! Your team wins %d-%d!", roundMsg, scores[0], scores[1])
 				// Trigger celebration animation for winning
 				g.celebrationFrames = celebrationTotal
-				celebCmd := tea.Tick(celebrationDelay, func(t time.Time) tea.Msg {
-					return celebrationTickMsg{}
-				})
+				celebCmd := g.animate(celebrationDelay, celebrationTickMsg{})
 				if cmd != nil {
 					return g, tea.Batch(cmd, celebCmd)
 				}
@@ -375,18 +436,17 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return g, cmd
 
 	case aiErrorMsg:
-		// AI action failed - display error and return to menu
-		g.message = fmt.Sprintf("AI error (%s): %v", msg.action, msg.err)
-		return g, Navigate(ScreenMainMenu)
+		// An AI move was rejected, which should never happen. Stop here with the
+		// reason on screen rather than dropping to the menu unexplained.
+		g.message = fmt.Sprintf("AI error (%s): %v. Press Esc for the menu.", msg.action, msg.err)
+		return g, nil
 
 	case aiCardPlayMsg:
 		// AI played a card, animate then continue
 		g.updateTableView()
 		return g, tea.Batch(
-			tea.Tick(cardPlayDelay, func(t time.Time) tea.Msg { return cardPlayTickMsg{} }),
-			tea.Tick(cardPlayDelay*time.Duration(cardPlayFrames+2), func(t time.Time) tea.Msg {
-				return aiContinueMsg{}
-			}),
+			g.animate(cardPlayDelay, cardPlayTickMsg{}),
+			g.schedule(cardPlayDelay*time.Duration(cardPlayFrames+2), aiContinueMsg{}),
 		)
 
 	case aiCardPlayWithTrickMsg:
@@ -395,10 +455,8 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// CurrentTrick was already set to result.Cards in processAITurns
 		result := msg.result
 		return g, tea.Batch(
-			tea.Tick(cardPlayDelay, func(t time.Time) tea.Msg { return cardPlayTickMsg{} }),
-			tea.Tick(cardPlayDelay*time.Duration(cardPlayFrames+2), func(t time.Time) tea.Msg {
-				return trickDoneMsg{result: result}
-			}),
+			g.animate(cardPlayDelay, cardPlayTickMsg{}),
+			g.schedule(cardPlayDelay*time.Duration(cardPlayFrames+2), trickDoneMsg{result: result}),
 		)
 
 	// Animation handlers
@@ -411,18 +469,7 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			g.updateDealingView()
 			return g, g.nextDealCard()
 		}
-		return g, tea.Tick(shuffleFrameDelay, func(t time.Time) tea.Msg {
-			return shuffleTickMsg{}
-		})
-
-	case trumpFlashTickMsg:
-		g.trumpFlashFrames--
-		if g.trumpFlashFrames <= 0 {
-			return g, g.processAITurns()
-		}
-		return g, tea.Tick(trumpFlashDelay, func(t time.Time) tea.Msg {
-			return trumpFlashTickMsg{}
-		})
+		return g, g.schedule(shuffleFrameDelay, shuffleTickMsg{})
 
 	case cardFlipTickMsg:
 		g.cardFlipFrames--
@@ -431,22 +478,16 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Flip animation done, update table and continue to bidding
 			g.message = ""
 			g.updateTableView()
-			return g, tea.Tick(500*time.Millisecond, func(t time.Time) tea.Msg {
-				return aiContinueMsg{}
-			})
+			return g, g.schedule(500*time.Millisecond, aiContinueMsg{})
 		}
-		return g, tea.Tick(cardFlipDelay, func(t time.Time) tea.Msg {
-			return cardFlipTickMsg{}
-		})
+		return g, g.schedule(cardFlipDelay, cardFlipTickMsg{})
 
 	case scoreAnimTickMsg:
 		g.scoreAnimFrames--
 		if g.scoreAnimFrames <= 0 {
 			return g, nil
 		}
-		return g, tea.Tick(scoreAnimDelay, func(t time.Time) tea.Msg {
-			return scoreAnimTickMsg{}
-		})
+		return g, g.animate(scoreAnimDelay, scoreAnimTickMsg{})
 
 	case cardPlayTickMsg:
 		if g.tableView.CardPlayAnim != nil {
@@ -455,9 +496,7 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				g.tableView.CardPlayAnim = nil
 				return g, nil
 			}
-			return g, tea.Tick(cardPlayDelay, func(t time.Time) tea.Msg {
-				return cardPlayTickMsg{}
-			})
+			return g, g.animate(cardPlayDelay, cardPlayTickMsg{})
 		}
 		return g, nil
 
@@ -466,35 +505,27 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			g.tableView.TrickCollectAnim.Frame++
 			if g.tableView.TrickCollectAnim.Frame >= g.tableView.TrickCollectAnim.TotalFrames {
 				g.tableView.TrickCollectAnim = nil
-				// Don't clear CurrentTrick here - updateTableView will set it from the round
-				// This prevents flicker between tricks
 				g.updateTableView()
 				return g, g.processAITurns()
 			}
-			return g, tea.Tick(trickCollectDelay, func(t time.Time) tea.Msg {
-				return trickCollectTickMsg{}
-			})
+			return g, g.schedule(trickCollectDelay, trickCollectTickMsg{})
 		}
 		return g, nil
 
 	case turnPulseTickMsg:
 		g.turnPulseFrame++
-		// Continue pulsing while game is active
-		if !g.game.IsOver() && !g.waitingForRoundAck {
-			return g, tea.Tick(turnPulseDelay, func(t time.Time) tea.Msg {
-				return turnPulseTickMsg{}
-			})
+		g.tableView.TurnPulseFrame = g.turnPulseFrame
+		if g.game.IsOver() {
+			return g, nil
 		}
-		return g, nil
+		return g, g.animate(turnPulseDelay, turnPulseTickMsg{})
 
 	case celebrationTickMsg:
 		g.celebrationFrames--
 		if g.celebrationFrames <= 0 {
 			return g, nil
 		}
-		return g, tea.Tick(celebrationDelay, func(t time.Time) tea.Msg {
-			return celebrationTickMsg{}
-		})
+		return g, g.animate(celebrationDelay, celebrationTickMsg{})
 	}
 
 	return g, nil
@@ -502,20 +533,21 @@ func (g *GamePlay) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // handleKeyPress handles keyboard input
 func (g *GamePlay) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	// During dealing animation, only allow quit
-	if g.isDealing {
-		if msg.String() == "q" || msg.String() == "esc" {
-			return g, Navigate(ScreenMainMenu)
-		}
-		return g, nil
-	}
-
 	// The help sheet is a modal overlay: while it is open, any key dismisses it
 	// and is otherwise swallowed so it can't also act on the board behind it.
 	if g.showHelp {
 		g.showHelp = false
 		return g, nil
 	}
+
+	// While the cards are being shuffled, dealt and turned, only quitting works.
+	if g.isShuffling || g.isDealing || g.cardFlipFrames > 0 {
+		if msg.String() == "q" || msg.String() == "esc" {
+			return g, Navigate(ScreenMainMenu)
+		}
+		return g, nil
+	}
+
 	// "?" opens the full keybind sheet over the board (state preserved).
 	if msg.String() == "?" {
 		g.showHelp = true
@@ -532,15 +564,17 @@ func (g *GamePlay) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return g, Navigate(ScreenMainMenu)
 			}
 			// Start next round with shuffle animation
-			g.game.StartRound()
+			if err := g.game.StartRound(); err != nil {
+				g.message = err.Error()
+				return g, nil
+			}
+			g.scoreAnimFrames = 0
 			g.clearActions() // fresh seat labels for the new deal
 			g.isShuffling = true
 			g.shuffleStep = 0
 			g.isDealing = false
 			g.updateDealingView()
-			return g, tea.Tick(shuffleFrameDelay, func(t time.Time) tea.Msg {
-				return shuffleTickMsg{}
-			})
+			return g, g.schedule(shuffleFrameDelay, shuffleTickMsg{})
 		case "q", "esc":
 			return g, Navigate(ScreenMainMenu)
 		}
@@ -568,26 +602,25 @@ func (g *GamePlay) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				g.completedTrick = nil
 
-				// Check if round is complete after animation
-				if g.game.NeedsNewRound() {
-					return g, tea.Batch(
-						tea.Tick(trickCollectDelay, func(t time.Time) tea.Msg { return trickCollectTickMsg{} }),
-						tea.Tick(trickCollectDelay*time.Duration(trickCollectFrames+1), func(t time.Time) tea.Msg {
-							return roundCompleteMsg{}
-						}),
-					)
-				}
-				return g, tea.Tick(trickCollectDelay, func(t time.Time) tea.Msg { return trickCollectTickMsg{} })
+				// The end of the sweep moves on to the next turn or round result.
+				return g, g.schedule(trickCollectDelay, trickCollectTickMsg{})
 			}
 
 			g.completedTrick = nil
 			g.updateTableView()
-			// Check if round is complete
-			if g.game.NeedsNewRound() {
-				return g, func() tea.Msg { return roundCompleteMsg{} }
-			}
 			return g, g.processAITurns()
 		case "q", "esc":
+			return g, Navigate(ScreenMainMenu)
+		}
+		return g, nil
+	}
+
+	// It may already be the human's turn in the engine while the previous move is
+	// still being shown. Ignore game keys until that finishes, so a quick press
+	// can't act on a board the player hasn't seen yet.
+	aiToAct := g.game.CurrentPlayer() >= 0 && !g.humanToAct()
+	if !aiToAct && !g.acceptsInput() {
+		if msg.String() == "q" || msg.String() == "esc" {
 			return g, Navigate(ScreenMainMenu)
 		}
 		return g, nil
@@ -598,10 +631,7 @@ func (g *GamePlay) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	canSelectCard := (phase == engine.PhaseDiscard || phase == engine.PhasePlay) &&
 		g.game.CurrentPlayer() == g.humanPlayer
 
-	// Initialize suit selector for round 2 bidding if needed
-	if phase == engine.PhaseBidRound2 && g.game.CurrentPlayer() == g.humanPlayer && g.suitSelector == nil {
-		g.suitSelector = components.NewSuitSelector(g.game.TurnedCard().Suit)
-	}
+	g.syncSuitSelector()
 
 	// Defend-alone declaration window: only the polled human defender acts here.
 	if phase == engine.PhaseDefendAlone && g.game.CurrentPlayer() == g.humanPlayer {
@@ -791,19 +821,15 @@ func (g *GamePlay) handleAction() (tea.Model, tea.Cmd) {
 				g.refreshSeatCounts()
 				// Delay trick done message to allow card animation to finish
 				return g, tea.Batch(
-					tea.Tick(cardPlayDelay, func(t time.Time) tea.Msg { return cardPlayTickMsg{} }),
-					tea.Tick(cardPlayDelay*time.Duration(cardPlayFrames+1), func(t time.Time) tea.Msg {
-						return trickDoneMsg{result: result}
-					}),
+					g.animate(cardPlayDelay, cardPlayTickMsg{}),
+					g.schedule(cardPlayDelay*time.Duration(cardPlayFrames+1), trickDoneMsg{result: result}),
 				)
 			}
 			// Trick not complete - update table and animate
 			g.updateTableView()
 			return g, tea.Batch(
-				tea.Tick(cardPlayDelay, func(t time.Time) tea.Msg { return cardPlayTickMsg{} }),
-				tea.Tick(cardPlayDelay*time.Duration(cardPlayFrames+2), func(t time.Time) tea.Msg {
-					return aiContinueMsg{}
-				}),
+				g.animate(cardPlayDelay, cardPlayTickMsg{}),
+				g.schedule(cardPlayDelay*time.Duration(cardPlayFrames+2), aiContinueMsg{}),
 			)
 		}
 	}
@@ -820,6 +846,10 @@ func (g *GamePlay) handlePass() (tea.Model, tea.Cmd) {
 
 	if g.game.CurrentPlayer() != g.humanPlayer {
 		return g.showTempMessage("Not your turn")
+	}
+
+	if g.mustCall() {
+		return g.showTempMessage("Stick the dealer: you must call a suit")
 	}
 
 	action := engine.PassAction{PlayerIdx: g.humanPlayer}
@@ -857,9 +887,12 @@ func (g *GamePlay) handleAlone() (tea.Model, tea.Cmd) {
 			g.setAction(g.humanPlayer, "orders up, alone!")
 			g.updateTableView()
 		}
+		return g, g.processAITurns()
 	}
 
-	return g, g.processAITurns()
+	// Round 2: go alone in the suit currently highlighted in the selector.
+	g.syncSuitSelector()
+	return g.handleCallSuit(g.suitSelector.SelectedSuit(), true)
 }
 
 // handleDefendAlone handles the human declaring (or declining) a lone defense
@@ -922,144 +955,155 @@ func (g *GamePlay) handleCallSuit(suit engine.Suit, alone bool) (tea.Model, tea.
 		return g, nil
 	}
 
-	g.message = fmt.Sprintf("You called %s!", suit)
-	g.setAction(g.humanPlayer, "calls "+suit.Symbol())
+	if alone {
+		g.message = fmt.Sprintf("You called %s alone!", suit)
+		g.setAction(g.humanPlayer, "calls "+suit.Symbol()+", alone!")
+	} else {
+		g.message = fmt.Sprintf("You called %s!", suit)
+		g.setAction(g.humanPlayer, "calls "+suit.Symbol())
+	}
 	g.suitSelector = nil // Reset suit selector
 	g.updateTableView()
 	return g, g.processAITurns()
 }
 
-// processAITurns processes a single AI player turn and returns a message to continue
+// processAITurns takes the next step after a move: it plays one AI turn, hands
+// over to the human, or finishes the round. It runs on the update loop (never in
+// a Cmd goroutine) because it changes state that View reads.
 func (g *GamePlay) processAITurns() tea.Cmd {
-	return func() tea.Msg {
-		if g.game.IsOver() || g.game.NeedsNewRound() {
-			return roundCompleteMsg{}
-		}
+	_, cmd := g.Update(g.stepAI())
+	return cmd
+}
 
-		current := g.game.CurrentPlayer()
-		if current == g.humanPlayer || current < 0 {
-			return humanTurnMsg{} // Human's turn - update display
-		}
-
-		aiPlayer := g.aiPlayers[current]
-		if aiPlayer == nil {
-			return humanTurnMsg{} // Fallback to human turn
-		}
-
-		state := engine.NewGameState(g.game)
-		phase := g.game.Phase()
-
-		switch phase {
-		case engine.PhaseBidRound1, engine.PhaseBidRound2:
-			round := 1
-			if phase == engine.PhaseBidRound2 {
-				round = 2
-			}
-			decision := aiPlayer.DecideBid(state, round)
-			if err := g.applyAIBidDecision(current, decision, phase); err != nil {
-				return aiErrorMsg{err: err, player: current, action: "bid"}
-			}
-
-			// Build message about what AI decided, and set the seat's short
-			// action label (shown under that seat's name).
-			playerName := g.tableView.PlayerNames[current]
-			var bidMsg string
-			if decision.Pass {
-				bidMsg = fmt.Sprintf("%s passes", playerName)
-				g.setAction(current, "passes")
-			} else if decision.OrderUp {
-				if decision.Alone {
-					bidMsg = fmt.Sprintf("%s orders it up alone!", playerName)
-					g.setAction(current, "orders up, alone!")
-				} else {
-					bidMsg = fmt.Sprintf("%s orders it up", playerName)
-					g.setAction(current, "orders up")
-				}
-			} else {
-				if decision.Alone {
-					bidMsg = fmt.Sprintf("%s calls %s alone!", playerName, decision.CallSuit)
-					g.setAction(current, "calls "+decision.CallSuit.Symbol()+", alone!")
-				} else {
-					bidMsg = fmt.Sprintf("%s calls %s", playerName, decision.CallSuit)
-					g.setAction(current, "calls "+decision.CallSuit.Symbol())
-				}
-			}
-			g.updateTableView()
-			return aiBidMsg{message: bidMsg}
-
-		case engine.PhaseDiscard:
-			hand := g.game.Hand(current)
-			card := aiPlayer.DecideDiscard(state, hand)
-			action := engine.DiscardAction{PlayerIdx: current, Card: card}
-			if err := g.game.ApplyAction(action); err != nil {
-				return aiErrorMsg{err: err, player: current, action: "discard"}
-			}
-			// The dealer (current player here) just picked up the turn card.
-			g.setAction(current, "picks it up")
-
-		case engine.PhaseDefendAlone:
-			playerName := g.tableView.PlayerNames[current]
-			if aiPlayer.DecideDefendAlone(state) {
-				action := engine.DefendAloneAction{PlayerIdx: current}
-				if err := g.game.ApplyAction(action); err != nil {
-					return aiErrorMsg{err: err, player: current, action: "defend-alone"}
-				}
-				g.message = fmt.Sprintf("%s defends alone!", playerName)
-				g.setAction(current, "defends alone!")
-			} else {
-				action := engine.PassAction{PlayerIdx: current}
-				if err := g.game.ApplyAction(action); err != nil {
-					return aiErrorMsg{err: err, player: current, action: "defend-alone-pass"}
-				}
-				g.message = fmt.Sprintf("%s declines to defend alone", playerName)
-				g.setAction(current, "no defense")
-			}
-
-		case engine.PhasePlay:
-			// Track trick history to detect completion
-			round := g.game.Round()
-			historyLen := 0
-			if round != nil {
-				historyLen = len(round.TrickHistory())
-			}
-
-			// Leading a new trick: clear stale seat labels (any lingering bidding
-			// labels on the first trick, or the prior winner's "won").
-			if round != nil && len(round.CurrentTrick()) == 0 {
-				g.clearActions()
-			}
-
-			card := aiPlayer.DecidePlay(state)
-			action := engine.PlayCardAction{PlayerIdx: current, Card: card}
-			if err := g.game.ApplyAction(action); err != nil {
-				return aiErrorMsg{err: err, player: current, action: "play"}
-			}
-
-			// Start card play animation for AI
-			g.tableView.CardPlayAnim = &components.CardPlayAnim{
-				Card:        card,
-				FromPlayer:  current,
-				Frame:       0,
-				TotalFrames: cardPlayFrames,
-			}
-
-			// Check if trick just completed
-			if round != nil && len(round.TrickHistory()) > historyLen {
-				history := round.TrickHistory()
-				result := history[len(history)-1]
-				// Set CurrentTrick to the completed trick so it displays during animation
-				g.tableView.CurrentTrick = result.Cards
-				// Sync card-back stacks so the seat that just emptied its hand
-				// stops showing a played card during the trick-ack window.
-				g.refreshSeatCounts()
-				return aiCardPlayWithTrickMsg{card: card, player: current, result: result}
-			}
-			return aiCardPlayMsg{card: card, player: current}
-		}
-
-		g.updateTableView()
-		return aiTurnMsg{} // Signal that an AI turn was completed, continue processing
+// stepAI applies a single AI turn and returns the message describing it.
+func (g *GamePlay) stepAI() tea.Msg {
+	if g.game.IsOver() || g.game.NeedsNewRound() {
+		return roundCompleteMsg{}
 	}
+
+	current := g.game.CurrentPlayer()
+	if current == g.humanPlayer || current < 0 {
+		return humanTurnMsg{} // Human's turn - update display
+	}
+
+	aiPlayer := g.aiPlayers[current]
+	if aiPlayer == nil {
+		return humanTurnMsg{} // Fallback to human turn
+	}
+
+	state := engine.NewGameState(g.game)
+	phase := g.game.Phase()
+
+	switch phase {
+	case engine.PhaseBidRound1, engine.PhaseBidRound2:
+		round := 1
+		if phase == engine.PhaseBidRound2 {
+			round = 2
+		}
+		decision := aiPlayer.DecideBid(state, round)
+		if err := g.applyAIBidDecision(current, decision, phase); err != nil {
+			return aiErrorMsg{err: err, player: current, action: "bid"}
+		}
+
+		// Build message about what AI decided, and set the seat's short
+		// action label (shown under that seat's name).
+		playerName := g.tableView.PlayerNames[current]
+		var bidMsg string
+		if decision.Pass {
+			bidMsg = fmt.Sprintf("%s passes", playerName)
+			g.setAction(current, "passes")
+		} else if decision.OrderUp {
+			if decision.Alone {
+				bidMsg = fmt.Sprintf("%s orders it up alone!", playerName)
+				g.setAction(current, "orders up, alone!")
+			} else {
+				bidMsg = fmt.Sprintf("%s orders it up", playerName)
+				g.setAction(current, "orders up")
+			}
+		} else {
+			if decision.Alone {
+				bidMsg = fmt.Sprintf("%s calls %s alone!", playerName, decision.CallSuit)
+				g.setAction(current, "calls "+decision.CallSuit.Symbol()+", alone!")
+			} else {
+				bidMsg = fmt.Sprintf("%s calls %s", playerName, decision.CallSuit)
+				g.setAction(current, "calls "+decision.CallSuit.Symbol())
+			}
+		}
+		g.updateTableView()
+		return aiBidMsg{message: bidMsg}
+
+	case engine.PhaseDiscard:
+		hand := g.game.Hand(current)
+		card := aiPlayer.DecideDiscard(state, hand)
+		action := engine.DiscardAction{PlayerIdx: current, Card: card}
+		if err := g.game.ApplyAction(action); err != nil {
+			return aiErrorMsg{err: err, player: current, action: "discard"}
+		}
+		// The dealer (current player here) just picked up the turn card.
+		g.setAction(current, "picks it up")
+
+	case engine.PhaseDefendAlone:
+		playerName := g.tableView.PlayerNames[current]
+		if aiPlayer.DecideDefendAlone(state) {
+			action := engine.DefendAloneAction{PlayerIdx: current}
+			if err := g.game.ApplyAction(action); err != nil {
+				return aiErrorMsg{err: err, player: current, action: "defend-alone"}
+			}
+			g.message = fmt.Sprintf("%s defends alone!", playerName)
+			g.setAction(current, "defends alone!")
+		} else {
+			action := engine.PassAction{PlayerIdx: current}
+			if err := g.game.ApplyAction(action); err != nil {
+				return aiErrorMsg{err: err, player: current, action: "defend-alone-pass"}
+			}
+			g.message = fmt.Sprintf("%s declines to defend alone", playerName)
+			g.setAction(current, "no defense")
+		}
+
+	case engine.PhasePlay:
+		// Track trick history to detect completion
+		round := g.game.Round()
+		historyLen := 0
+		if round != nil {
+			historyLen = len(round.TrickHistory())
+		}
+
+		// Leading a new trick: clear stale seat labels (any lingering bidding
+		// labels on the first trick, or the prior winner's "won").
+		if round != nil && len(round.CurrentTrick()) == 0 {
+			g.clearActions()
+		}
+
+		card := aiPlayer.DecidePlay(state)
+		action := engine.PlayCardAction{PlayerIdx: current, Card: card}
+		if err := g.game.ApplyAction(action); err != nil {
+			return aiErrorMsg{err: err, player: current, action: "play"}
+		}
+
+		// Start card play animation for AI
+		g.tableView.CardPlayAnim = &components.CardPlayAnim{
+			Card:        card,
+			FromPlayer:  current,
+			Frame:       0,
+			TotalFrames: cardPlayFrames,
+		}
+
+		// Check if trick just completed
+		if round != nil && len(round.TrickHistory()) > historyLen {
+			history := round.TrickHistory()
+			result := history[len(history)-1]
+			// Set CurrentTrick to the completed trick so it displays during animation
+			g.tableView.CurrentTrick = result.Cards
+			// Sync card-back stacks so the seat that just emptied its hand
+			// stops showing a played card during the trick-ack window.
+			g.refreshSeatCounts()
+			return aiCardPlayWithTrickMsg{card: card, player: current, result: result}
+		}
+		return aiCardPlayMsg{card: card, player: current}
+	}
+
+	g.updateTableView()
+	return aiTurnMsg{} // Signal that an AI turn was completed, continue processing
 }
 
 // applyAIBidDecision applies an AI's bidding decision
@@ -1120,6 +1164,7 @@ func (g *GamePlay) setAction(player int, label string) {
 		return
 	}
 	g.playerAction[player] = label
+	g.tableView.PlayerActions = g.playerAction
 }
 
 // clearActions blanks every seat's action label. Called at the start of a new
@@ -1128,19 +1173,33 @@ func (g *GamePlay) clearActions() {
 	for i := range g.playerAction {
 		g.playerAction[i] = ""
 	}
+	g.tableView.PlayerActions = g.playerAction
 }
 
 // showTempMessage shows a temporary message that reverts after a delay
 func (g *GamePlay) showTempMessage(msg string) (tea.Model, tea.Cmd) {
-	originalMsg := g.message
-	g.message = msg
-	return g, tea.Tick(1*time.Second, func(t time.Time) tea.Msg {
-		return tempMessageMsg{originalMsg: originalMsg}
-	})
+	g.noticeSeq++
+	g.notice = msg
+	return g, g.animate(1*time.Second, tempMessageMsg{seq: g.noticeSeq})
+}
+
+// syncSuitSelector keeps the round-2 suit selector alive for exactly as long as
+// the human is choosing a suit. Creating it as the turn starts means the
+// highlighted suit is visible before any key can call it; dropping it afterwards
+// keeps a stale turned-down suit from leaking into a later hand.
+func (g *GamePlay) syncSuitSelector() {
+	choosing := g.game.Phase() == engine.PhaseBidRound2 && g.game.CurrentPlayer() == g.humanPlayer
+	if !choosing {
+		g.suitSelector = nil
+	} else if g.suitSelector == nil {
+		g.suitSelector = components.NewSuitSelector(g.game.TurnedCard().Suit)
+	}
 }
 
 // updateTableView updates the table view with current game state
 func (g *GamePlay) updateTableView() {
+	g.syncSuitSelector()
+
 	round := g.game.Round()
 	if round == nil {
 		return
@@ -1148,12 +1207,17 @@ func (g *GamePlay) updateTableView() {
 
 	g.tableView.Trump = g.game.Trump()
 	g.tableView.TurnedCard = g.game.TurnedCard()
-	g.tableView.Dealer = g.game.Dealer()
+	// The round's own dealer: the game has already moved the deal on by the time
+	// a finished round is being reviewed.
+	g.tableView.Dealer = round.Dealer()
 	g.tableView.CurrentPlayer = g.game.CurrentPlayer()
 	g.tableView.Maker = round.Maker()
 	g.tableView.MakerAlone = round.IsAlone()
 	g.tableView.TurnPulseFrame = g.turnPulseFrame
-	g.tableView.RoundNumber = len(g.game.RoundHistory()) + 1 // Current round = completed rounds + 1
+	g.tableView.RoundNumber = len(g.game.RoundHistory()) + 1 // completed rounds + 1
+	if round.IsComplete() && !round.IsMisdeal() {
+		g.tableView.RoundNumber-- // the round on screen is already in the history
+	}
 	g.tableView.PlayerActions = g.playerAction
 
 	// Update player hand counts
@@ -1164,6 +1228,9 @@ func (g *GamePlay) updateTableView() {
 
 	// Update current trick
 	g.tableView.CurrentTrick = round.CurrentTrick()
+	if round.IsComplete() {
+		g.tableView.CurrentTrick = nil // the last trick has been swept away
+	}
 
 	// The crown is owned by the trick-ack window (set in the trickDoneMsg
 	// handler, which does not route through here). Any normal table refresh
@@ -1191,9 +1258,7 @@ func (g *GamePlay) refreshSeatCounts() {
 
 // nextDealCard returns a command to deal the next card after a delay
 func (g *GamePlay) nextDealCard() tea.Cmd {
-	return tea.Tick(dealCardDelay, func(t time.Time) tea.Msg {
-		return dealCardMsg{}
-	})
+	return g.schedule(dealCardDelay, dealCardMsg{})
 }
 
 // dealPacketPlan returns the Euchre deal as an ordered list of {player, count}
@@ -1266,9 +1331,10 @@ func (g *GamePlay) View() string {
 		height = 30
 	}
 
-	// Below this the fixed-size table can't render at all — ask for a resize
-	// rather than spilling a broken layout.
-	if width < minPlayableWidth || height < minPlayableHeight {
+	// Below this even the short board can't render — ask for a resize rather than
+	// spilling a broken layout.
+	layout, fits := g.pickLayout(width, height)
+	if !fits {
 		return g.renderTooSmall(width, height)
 	}
 
@@ -1277,17 +1343,18 @@ func (g *GamePlay) View() string {
 		return g.renderPopup(width, height)
 	}
 
-	// The side HUD panels only fit on wider terminals; below that we fall back
-	// to a compact layout (table + a single scoreboard line, no panels).
-	showPanels := width >= fullLayoutMinWidth
-
 	// Show shuffle animation
 	if g.isShuffling {
 		return g.renderShuffleAnimation(width, height)
 	}
 
 	// Table view
-	tableStr := g.tableView.Render()
+	var tableStr string
+	if layout.short {
+		tableStr = g.tableView.RenderShort(layout.bigTrick) + "\n"
+	} else {
+		tableStr = g.tableView.Render()
+	}
 
 	// Dealer badge style
 	dealerStyle := theme.Current.DealerBadge
@@ -1298,7 +1365,7 @@ func (g *GamePlay) View() string {
 		// During dealing, show face-down cards based on animation step
 		cardCount := g.tableView.PlayerHands[g.humanPlayer]
 		header := theme.Current.Primary.Render("You")
-		if g.game.Dealer() == g.humanPlayer {
+		if g.tableView.Dealer == g.humanPlayer {
 			header += " " + dealerStyle.Render("DEALER")
 		}
 		faceDown := components.RenderFaceDown(cardCount)
@@ -1315,12 +1382,12 @@ func (g *GamePlay) View() string {
 		tricksStyle := theme.Current.Muted
 		tricksStr := tricksStyle.Render(fmt.Sprintf("(%d)", playerTricks))
 		playerName := theme.Current.Primary.Render("You") + " " + tricksStr
-		if g.game.Dealer() == g.humanPlayer {
+		if g.tableView.Dealer == g.humanPlayer {
 			playerName += " " + dealerStyle.Render("DEALER")
 		}
 
 		phase := g.game.Phase()
-		isYourTurn := g.game.CurrentPlayer() == g.humanPlayer
+		isYourTurn := g.acceptsInput()
 
 		legalPlays := make([]engine.Card, 0)
 		if phase == engine.PhasePlay && isYourTurn {
@@ -1354,14 +1421,16 @@ func (g *GamePlay) View() string {
 	// Build status bar with phase message (trump info now in side panel)
 	phaseStr := g.getPhaseMessage()
 	if g.message != "" {
-		// If it's the human's turn during bidding, combine the AI's message with the prompt
-		phase := g.game.Phase()
-		isYourTurn := g.game.CurrentPlayer() == g.humanPlayer
-		if isYourTurn && (phase == engine.PhaseBidRound1 || phase == engine.PhaseBidRound2 || phase == engine.PhaseDefendAlone) {
+		// On the human's turn keep the last event visible, but always say what is
+		// being asked of them.
+		if g.acceptsInput() && !g.waitingForTrickAck && !g.waitingForRoundAck {
 			phaseStr = g.message + " — " + phaseStr
 		} else {
 			phaseStr = g.message
 		}
+	}
+	if g.notice != "" {
+		phaseStr = g.notice
 	}
 
 	// Build center content (table + hand)
@@ -1373,32 +1442,30 @@ func (g *GamePlay) View() string {
 	// Compose the main area. The side cards are pure team scoreboards flanking
 	// the table: YOU on the left, OPP on the right. Global game state (round,
 	// trump, contract) goes in a banner above the table, and each player's latest
-	// action shows under their seat. Compact layout folds the scores into a single
-	// scoreboard line instead of the flanking cards.
-	var mainArea string
-	if showPanels {
+	// action shows under their seat. Narrower or shorter layouts fold the scores
+	// into a single scoreboard line instead of the flanking cards.
+	mainArea := centerContent
+	if layout.panels {
 		centerHeight := lipgloss.Height(centerContent)
-		// Flank the table: YOU card on the left, OPP card on the right, each
-		// filled to the table height so the table stays vertically centered
-		// between them. Each panel is 13 wide (panelInnerWidth + border).
 		leftPanel := lipgloss.PlaceVertical(centerHeight, lipgloss.Top, g.renderYouCard())
 		rightPanel := lipgloss.PlaceVertical(centerHeight, lipgloss.Top, g.renderOppCard())
-
 		mainArea = lipgloss.JoinHorizontal(lipgloss.Top, leftPanel, centerContent, rightPanel)
-	} else {
-		scoreBar := lipgloss.PlaceHorizontal(tableWidth, lipgloss.Center, g.renderScoreBar())
-		mainArea = lipgloss.JoinVertical(lipgloss.Center, scoreBar, centerContent)
 	}
-	// The main area is a constant width per layout mode (fixed panel + table
-	// widths), so use it as the single content width for everything below.
-	contentWidth := lipgloss.Width(mainArea)
+	if layout.coach == coachBeside {
+		panelW := width - 2 - lipgloss.Width(mainArea)
+		if panelW > coachPanelMaxWidth {
+			panelW = coachPanelMaxWidth
+		}
+		mainArea = lipgloss.JoinHorizontal(lipgloss.Top, mainArea,
+			g.renderCoachPanel(panelW, lipgloss.Height(mainArea)))
+	}
 
-	// slot renders s into a fixed-width, fixed-height box. Every region below the
-	// main area is variable in length (the status message can wrap, the ticker
-	// and banner appear over time, the coach box changes per tip), so pinning
-	// each to a reserved size keeps the whole block a constant size. That in turn
-	// stops the final centering from shifting the table and panels around — the
-	// elements that are meant to stay fixed in place.
+	// slot renders s into a full-width, fixed-height box. Every region around the
+	// main area is variable in length (the status message can be long, the banner
+	// appears over time, the coach box changes per tip), so pinning each to a
+	// reserved size keeps the whole block a constant size. That in turn stops the
+	// final centering from shifting the table and panels around.
+	contentWidth := width - 2
 	slot := func(s string, h int) string {
 		return lipgloss.NewStyle().
 			Width(contentWidth).
@@ -1407,42 +1474,38 @@ func (g *GamePlay) View() string {
 			Align(lipgloss.Center).
 			Render(s)
 	}
-
-	// Assemble vertical sections: [banner] · main area · status · [coach] · help.
-	// Optional regions still reserve their rows when empty so that their first
-	// appearance doesn't push the table down. Per-player actions now live under
-	// each seat in the table, so there is no separate play-log region.
-	var sections []string
-	if showPanels {
-		// Banner row + spacer below it.
-		sections = append(sections, slot(g.renderContractBanner(contentWidth), 2))
-		sections = append(sections, mainArea)
-	} else {
-		// Compact layout: a single score bar above the table (added below).
-		sections = append(sections, mainArea)
+	oneLine := func(s string) string {
+		return lipgloss.NewStyle().MaxWidth(contentWidth).MaxHeight(1).Render(s)
 	}
-	// Pre-truncate the status to a single line so a long combined message can't
-	// wrap and grow the slot vertically (which would shove the block up/down).
-	// Centered within the fixed-width slot; MaxHeight keeps it from growing.
-	statusLine := lipgloss.NewStyle().MaxWidth(contentWidth).Render(theme.Current.Accent.Render(phaseStr))
-	sections = append(sections, slot(statusLine, 2))
-	if g.tutorial {
+
+	// Assemble vertical sections: banner/score bar · main area · status · [coach].
+	// Regions reserve their rows even when empty so that their first appearance
+	// doesn't push the table down.
+	var sections []string
+	if layout.panels {
+		sections = append(sections, slot(g.renderContractBanner(contentWidth), layout.slotRows))
+	} else {
+		sections = append(sections, slot(oneLine(g.renderScoreBar()), 1))
+	}
+	sections = append(sections, slot(mainArea, lipgloss.Height(mainArea)))
+
+	status := theme.Current.Accent.Render(phaseStr)
+	if g.celebrationFrames > 0 {
+		status = g.celebrationBadge() + " " + status
+	}
+	sections = append(sections, slot(oneLine(status), layout.slotRows))
+	if layout.coach == coachBelow {
 		sections = append(sections, slot(g.renderCoachBox(contentWidth), coachBoxHeight))
 	}
 
 	innerContent := lipgloss.JoinVertical(lipgloss.Center, sections...)
-
-	// Add celebration overlay if active
-	if g.celebrationFrames > 0 {
-		innerContent = g.addCelebrationEffect(innerContent)
-	}
 
 	// Pin the controls/help as a footer on the very bottom row (mirroring the
 	// banner header at the top), and center the rest of the content in the space
 	// above it. footer spans the full content width so it reads as a bottom bar.
 	// Minimal, always-present corner controls. Everything situational now lives
 	// on the board (see renderHandArea); only the two global keys sit here.
-	footer := lipgloss.NewStyle().Width(width - 4).Align(lipgloss.Right).
+	footer := lipgloss.NewStyle().Width(contentWidth).Align(lipgloss.Right).
 		Render(theme.Current.Help.Render("esc quit · ? help"))
 	footerHeight := lipgloss.Height(footer)
 	// The "?" help sheet replaces the board content as a centered modal; the
@@ -1450,7 +1513,7 @@ func (g *GamePlay) View() string {
 	if g.showHelp {
 		innerContent = g.renderHelpSheet()
 	}
-	body := lipgloss.Place(width-4, height-4-footerHeight, lipgloss.Center, lipgloss.Center, innerContent)
+	body := lipgloss.Place(contentWidth, height-2-footerHeight, lipgloss.Center, lipgloss.Center, innerContent)
 	centeredContent := body + "\n" + footer
 
 	// Gold border during celebration
@@ -1588,21 +1651,14 @@ func repeatChar(r rune, n int) string {
 	return string(result)
 }
 
-// addCelebrationEffect adds confetti-like decorations to the content
-func (g *GamePlay) addCelebrationEffect(content string) string {
-	// Add celebratory symbols around the content
+// celebrationBadge is the short winner flourish shown beside the final result.
+func (g *GamePlay) celebrationBadge() string {
 	confetti := []string{"🎉", "✨", "🎊", "⭐", "🏆"}
-
-	// Simple approach: add a celebration header
-	frame := g.celebrationFrames % 5
-	symbol := confetti[frame]
-
-	celebration := lipgloss.NewStyle().
+	symbol := confetti[g.celebrationFrames%len(confetti)]
+	return lipgloss.NewStyle().
 		Foreground(lipgloss.Color("#FFD700")).
 		Bold(true).
 		Render(symbol + " WINNER! " + symbol)
-
-	return celebration + "\n" + content
 }
 
 // getPhaseMessage returns a message describing the current phase
@@ -1620,19 +1676,22 @@ func (g *GamePlay) getPhaseMessage() string {
 
 	case engine.PhaseBidRound2:
 		if isYourTurn {
+			if g.mustCall() {
+				return "Stick the dealer: you must call a suit"
+			}
 			return "Round 2: Select a suit or pass"
 		}
 		return fmt.Sprintf("Waiting for %s to bid...", g.tableView.PlayerNames[current])
 
 	case engine.PhaseDiscard:
 		if isYourTurn {
-			return "You picked up the trump card. Select a card to discard."
+			return "Select a card to discard"
 		}
 		return "Dealer is picking up trump and discarding..."
 
 	case engine.PhaseDefendAlone:
 		if isYourTurn {
-			return "Opponent goes alone! Defend alone? (y = yes, n = no)"
+			return "Defend alone? (y = yes, n = no)"
 		}
 		return fmt.Sprintf("Waiting for %s to decide on a lone defense...", g.tableView.PlayerNames[current])
 
@@ -1659,6 +1718,7 @@ func (g *GamePlay) getPhaseMessage() string {
 // header(name + sub-line = 2) + cards(7) + action row(1) = 10.
 const (
 	arrowCellWidth = 3  // gutter the ◄/► move arrows occupy beside the hand
+	handCardRows   = 7  // marker + raise + card
 	handAreaHeight = 10 // total reserved rows; see breakdown above
 )
 
@@ -1693,6 +1753,10 @@ func (g *GamePlay) renderHandArea(playerName string, phase engine.GamePhase, isY
 		subLine = theme.Current.Muted.Render("(select one to discard)")
 	}
 	header := lipgloss.JoinVertical(lipgloss.Center, playerName, subLine)
+
+	// Reserve the card rows even for an empty hand, so the action row stays put
+	// once the last card has been played.
+	handCards = lipgloss.NewStyle().Height(handCardRows).Render(handCards)
 
 	// Move arrows flank the hand whenever a card cursor is active and there is
 	// more than one card to move between.
@@ -1755,7 +1819,10 @@ func (g *GamePlay) handChips(phase engine.GamePhase, isYourTurn bool) string {
 	case engine.PhaseBidRound1:
 		return strings.Join([]string{keyCap("⏎", "Order up"), keyCap("P", "Pass"), keyCap("A", "Alone")}, sep)
 	case engine.PhaseBidRound2:
-		return strings.Join([]string{keyCap("⏎", "Call"), keyCap("P", "Pass")}, sep)
+		if g.mustCall() {
+			return strings.Join([]string{keyCap("⏎", "Call"), keyCap("A", "Alone")}, sep)
+		}
+		return strings.Join([]string{keyCap("⏎", "Call"), keyCap("P", "Pass"), keyCap("A", "Alone")}, sep)
 	case engine.PhaseDefendAlone:
 		return strings.Join([]string{keyCap("Y", "Defend alone"), keyCap("N", "Decline")}, sep)
 	}
@@ -1778,7 +1845,7 @@ func (g *GamePlay) renderHelpSheet() string {
 		row("←/→  h/l", "Move card / suit cursor"),
 		row("Enter", "Play · Discard · Order up · Call"),
 		row("P", "Pass"),
-		row("A", "Order up alone"),
+		row("A", "Order up / call alone"),
 		row("Y / N", "Defend alone / decline"),
 		row("Enter", "Continue to next trick / round"),
 		row("?", "Toggle this help"),
@@ -1825,7 +1892,16 @@ func (g *GamePlay) renderYouCard() string {
 const (
 	panelInnerWidth   = 11 // content width inside a scoreboard panel box (outer = 13 incl. border)
 	minPlayableWidth  = 64 // table (~61 wide) + screen-border margin
-	minPlayableHeight = 20 // enough rows for the table core
+	minPlayableHeight = 23 // rows the short board needs, borders included
+
+	// Rows the full-size board needs, borders included: with blank spacer rows,
+	// and with those spacers dropped.
+	roomyBoardRows = 42
+	tightBoardRows = 40
+
+	bigTrickRows       = 27 // short board with full-size cards in the trick
+	coachPanelMinWidth = 26 // coach column beside the board
+	coachPanelMaxWidth = 40
 
 	// fullLayoutMinWidth gates the full HUD vs the compact fallback. It must clear
 	// the table (~61) + both flanking scoreboard panels (13 each incl. border) +
@@ -1844,6 +1920,87 @@ const (
 	coachBoxBodyLines = 4
 	coachBoxHeight    = coachBoxBodyLines + 3
 )
+
+// coachPlace says where the tutorial's coach callout goes.
+type coachPlace int
+
+const (
+	coachNone coachPlace = iota
+	coachBelow
+	coachBeside
+)
+
+// boardLayout is the arrangement of the board for a given terminal size.
+type boardLayout struct {
+	short    bool // condensed table for terminals too short for the full one
+	bigTrick bool // short only: room for full-size cards in the trick
+	panels   bool // scoreboard cards flank the table
+	slotRows int  // rows reserved for the banner and the status line
+	coach    coachPlace
+}
+
+// pickLayout chooses the largest arrangement that fits entirely on screen, or
+// reports false when none does. Outside the tutorial 64x23 is enough; the
+// tutorial needs 80 columns on short terminals for the coach column.
+func (g *GamePlay) pickLayout(width, height int) (boardLayout, bool) {
+	if width < minPlayableWidth || height < minPlayableHeight {
+		return boardLayout{}, false
+	}
+
+	full := boardLayout{panels: width >= fullLayoutMinWidth, slotRows: 1}
+	boardWidth := minPlayableWidth
+	if full.panels {
+		boardWidth = fullLayoutMinWidth
+	}
+	switch {
+	case !g.tutorial && height >= tightBoardRows,
+		g.tutorial && height >= tightBoardRows+coachBoxHeight:
+		spare := height
+		if g.tutorial {
+			full.coach = coachBelow
+			spare -= coachBoxHeight
+		}
+		if spare >= roomyBoardRows {
+			full.slotRows = 2
+		}
+		return full, true
+	case g.tutorial && height >= tightBoardRows && width >= boardWidth+coachPanelMinWidth:
+		full.coach = coachBeside
+		if height >= roomyBoardRows {
+			full.slotRows = 2
+		}
+		return full, true
+	}
+
+	short := boardLayout{short: true, slotRows: 1, bigTrick: height >= bigTrickRows}
+	if g.tutorial {
+		if width-2 < components.ShortTableWidth+coachPanelMinWidth {
+			return boardLayout{}, false
+		}
+		short.coach = coachBeside
+	}
+	return short, true
+}
+
+// renderCoachPanel renders the coach callout as a fixed-size column beside the
+// board, for terminals without the rows to put it underneath.
+func (g *GamePlay) renderCoachPanel(width, height int) string {
+	title, body, ok := g.tutorBox()
+	if !ok {
+		return lipgloss.NewStyle().Width(width).Height(height).Render("")
+	}
+	innerW, innerH := width-4, height-2 // border + horizontal padding
+	header := lipgloss.NewStyle().Bold(true).Foreground(theme.ColGold).Width(innerW).
+		Render("💡 COACH\n" + title)
+	text := lipgloss.NewStyle().Foreground(theme.ColText).Width(innerW).Render(body)
+	content := lipgloss.NewStyle().Height(innerH).MaxHeight(innerH).
+		Render(lipgloss.JoinVertical(lipgloss.Left, header, "", text))
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(theme.ColGold).
+		Padding(0, 1).
+		Render(content)
+}
 
 // boxFrame wraps inner content in the shared panel frame: a centered, bold,
 // colored title bar atop a rounded border, at the given inner content width.
@@ -1981,11 +2138,7 @@ func (g *GamePlay) renderScoreBar() string {
 	}
 
 	if g.tableView.Trump != engine.NoSuit {
-		trumpStyle := theme.Current.CardBlack
-		if g.tableView.Trump == engine.Hearts || g.tableView.Trump == engine.Diamonds {
-			trumpStyle = theme.Current.CardRed
-		}
-		contract := trumpStyle.Render(g.tableView.Trump.Symbol() + " " + g.tableView.Trump.String())
+		contract := g.trumpBadge()
 		if m := g.tableView.Maker; m >= 0 && m < len(g.tableView.PlayerNames) {
 			tag := g.tableView.PlayerNames[m]
 			if g.tableView.MakerAlone {
@@ -2013,11 +2166,16 @@ func (g *GamePlay) renderTooSmall(width, height int) string {
 		innerH = 1
 	}
 
+	minWidth := minPlayableWidth
+	if g.tutorial {
+		minWidth = components.ShortTableWidth + coachPanelMinWidth + 2
+	}
+
 	msg := lipgloss.JoinVertical(lipgloss.Center,
 		theme.Current.Title.Render("Terminal too small"),
 		"",
-		theme.Current.Body.Render(fmt.Sprintf("Resize to at least %d×%d", minPlayableWidth, minPlayableHeight)),
-		theme.Current.Muted.Render(fmt.Sprintf("(%d wide for the full layout)", fullLayoutMinWidth)),
+		theme.Current.Body.Render(fmt.Sprintf("Resize to at least %d×%d", minWidth, minPlayableHeight)),
+		theme.Current.Muted.Render(fmt.Sprintf("(%d×%d for the full layout)", fullLayoutMinWidth, tightBoardRows)),
 		"",
 		theme.Current.Muted.Render(fmt.Sprintf("current: %d×%d", width, height)),
 	)
@@ -2057,12 +2215,11 @@ type aiCardPlayWithTrickMsg struct {
 }
 type humanTurnMsg struct{}
 type tempMessageMsg struct {
-	originalMsg string
+	seq int // the notice this expires; ignored if a newer one replaced it
 }
 
 // Animation messages
 type shuffleTickMsg struct{}
-type trumpFlashTickMsg struct{}
 type cardFlipTickMsg struct{}
 type scoreAnimTickMsg struct{}
 type cardPlayTickMsg struct{}

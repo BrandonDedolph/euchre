@@ -18,6 +18,16 @@ type GameSettings struct {
 	Tutorial       bool          // enable the interactive coach (random hand + per-move tips)
 }
 
+// Setup menu rows, in display order. There is no variant row because only the
+// standard variant exists.
+const (
+	setupStart = iota
+	setupStickTheDealer
+	setupDefendAlone
+	setupDifficulty
+	setupBack
+)
+
 // GameSetup is the game setup screen
 type GameSetup struct {
 	menu           *components.Menu
@@ -35,10 +45,6 @@ func NewGameSetup() *GameSetup {
 		{
 			Label:       "Start Game",
 			Description: "Begin a new game with current settings",
-		},
-		{
-			Label:       "Variant: Standard",
-			Description: "4-player Euchre with 24-card deck",
 		},
 		{
 			Label:       "Stick the Dealer: Off",
@@ -95,30 +101,28 @@ func (g *GameSetup) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // handleSelect handles menu selection
 func (g *GameSetup) handleSelect() (tea.Model, tea.Cmd) {
 	switch g.menu.Selected {
-	case 0: // Start Game
+	case setupStart:
 		return g, NavigateWithData(ScreenGamePlay, GameSettings{
 			Variant:        g.variant,
 			StickTheDealer: g.stickTheDealer,
 			DefendAlone:    g.defendAlone,
 			Difficulty:     g.difficulty,
 		})
-	case 1: // Variant toggle
-		// TODO: Cycle through variants (only Standard exists for now)
-	case 2: // Stick the Dealer toggle
+	case setupStickTheDealer:
 		g.stickTheDealer = !g.stickTheDealer
 		if g.stickTheDealer {
-			g.menu.Items[2].Label = "Stick the Dealer: On"
+			g.menu.Items[setupStickTheDealer].Label = "Stick the Dealer: On"
 		} else {
-			g.menu.Items[2].Label = "Stick the Dealer: Off"
+			g.menu.Items[setupStickTheDealer].Label = "Stick the Dealer: Off"
 		}
-	case 3: // Defend Alone toggle
+	case setupDefendAlone:
 		g.defendAlone = !g.defendAlone
 		if g.defendAlone {
-			g.menu.Items[3].Label = "Defend Alone: On"
+			g.menu.Items[setupDefendAlone].Label = "Defend Alone: On"
 		} else {
-			g.menu.Items[3].Label = "Defend Alone: Off"
+			g.menu.Items[setupDefendAlone].Label = "Defend Alone: Off"
 		}
-	case 4: // AI Difficulty cycle (Easy -> Medium -> Hard -> Easy)
+	case setupDifficulty: // Easy -> Medium -> Hard -> Easy
 		switch g.difficulty {
 		case ai.DifficultyEasy:
 			g.difficulty = ai.DifficultyMedium
@@ -127,8 +131,8 @@ func (g *GameSetup) handleSelect() (tea.Model, tea.Cmd) {
 		default: // Hard (or any unexpected value) wraps back to Easy
 			g.difficulty = ai.DifficultyEasy
 		}
-		g.menu.Items[4].Label = "AI Difficulty: " + g.difficulty.String()
-	case 5: // Back
+		g.menu.Items[setupDifficulty].Label = "AI Difficulty: " + g.difficulty.String()
+	case setupBack:
 		return g, Navigate(ScreenMainMenu)
 	}
 
@@ -137,34 +141,15 @@ func (g *GameSetup) handleSelect() (tea.Model, tea.Cmd) {
 
 // View implements tea.Model
 func (g *GameSetup) View() string {
-	width := g.width
-	height := g.height
-	if width == 0 {
-		width = 80
-	}
-	if height == 0 {
-		height = 24
-	}
+	width, height := screenSize(g.width, g.height)
 
-	title := theme.Current.Title.Render("Game Setup")
-
-	// Wrap menu in content box
-	menuBox := theme.Current.ContentBox.
-		Width(48).
-		Render(g.menu.Render())
-
+	title := theme.Current.Primary.Bold(true).Render("Game Setup")
+	menuBox := theme.Current.ContentBox.Width(48).Render(g.menu.Render())
 	help := theme.Current.Help.Render("↑/↓: Navigate • Enter: Select/Toggle • Esc: Back")
 
-	innerContent := title + "\n\n" +
-		menuBox + "\n\n" +
-		help
-
-	// Center content and wrap in screen border
-	centeredContent := lipgloss.Place(width-4, height-4, lipgloss.Center, lipgloss.Center, innerContent)
-	screenBox := theme.Current.ScreenBorder.
-		Width(width - 2).
-		Height(height - 2).
-		Render(centeredContent)
-
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, screenBox)
+	return framedScreen(width, height,
+		lipgloss.JoinVertical(lipgloss.Center, title, "", menuBox, "", help),
+		lipgloss.JoinVertical(lipgloss.Center, title, "", g.menu.RenderItems(), "",
+			theme.Current.Help.Render("Enter: Select • Esc: Back")),
+	)
 }

@@ -45,7 +45,7 @@ func registerBiddingLessons() {
 					},
 					"Bidding starts left of the dealer, clockwise",
 				),
-				TextAfter: "\"Order it up\" makes the turned suit trump\nfor the player's team.",
+				TextAfter: "\"Order it up\" makes the turned suit trump.\nThat player's team must then win 3+ tricks.",
 			},
 			{
 				Title:      "Dealer Picks Up",
@@ -86,7 +86,7 @@ func registerBiddingLessons() {
 				Title: "Everyone Passes Again",
 				TextBefore: `If all four players pass in round 2 as well,
 the hand is a misdeal: the cards are thrown in
-and re-dealt by the same dealer.`,
+and the next player to the left deals.`,
 				TextAfter: `Optional "stick the dealer" rule: the dealer is
 not allowed to pass in round 2, so they must
 name a suit—there is never a misdeal.`,

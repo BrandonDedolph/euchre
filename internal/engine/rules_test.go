@@ -144,7 +144,7 @@ func TestMisdealFallbackWhenMisconfigured(t *testing.T) {
 	}
 }
 
-func TestEndRoundMisdealDoesNotRotateOrScore(t *testing.T) {
+func TestEndRoundMisdealPassesDealWithoutScoring(t *testing.T) {
 	game := NewGame(GameConfig{
 		NumPlayers:  4,
 		TargetScore: 10,
@@ -168,8 +168,8 @@ func TestEndRoundMisdealDoesNotRotateOrScore(t *testing.T) {
 	if !round.IsMisdeal() {
 		t.Fatal("expected misdeal")
 	}
-	if game.Dealer() != dealerBefore {
-		t.Errorf("misdeal must not rotate dealer: before %d, after %d", dealerBefore, game.Dealer())
+	if want := NextPlayer(dealerBefore, 4); game.Dealer() != want {
+		t.Errorf("a throw-in should pass the deal left: got dealer %d, want %d", game.Dealer(), want)
 	}
 	scoresAfter := game.Scores()
 	for i := range scoresBefore {

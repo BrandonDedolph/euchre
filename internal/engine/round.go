@@ -64,7 +64,7 @@ func NewRoundWithRules(numPlayers, dealer int, rules Rules) *Round {
 }
 
 // IsMisdeal returns true if the round ended as a throw-in (all passed in round 2
-// with stick-the-dealer off). A misdeal is not scored and does not rotate the dealer.
+// with stick-the-dealer off). A misdeal is not scored; the deal passes to the left.
 func (r *Round) IsMisdeal() bool {
 	return r.misdeal
 }
@@ -153,6 +153,12 @@ func (r *Round) IsAlone() bool {
 	return r.alone
 }
 
+// AloneDefender returns the player defending alone (-1 if none). The declaration
+// is made openly, so every seat may know it.
+func (r *Round) AloneDefender() int {
+	return r.aloneDefender
+}
+
 // CurrentPlayer returns whose turn it is
 func (r *Round) CurrentPlayer() int {
 	switch r.phase {
@@ -164,7 +170,7 @@ func (r *Round) CurrentPlayer() int {
 		return r.defendAlonePoll
 	case PhasePlay:
 		if r.currentTrick == nil || r.currentTrick.Size() == 0 {
-			// First trick: left of dealer leads
+			// First trick: see findFirstLeader
 			// Subsequent tricks: winner of previous trick leads
 			if len(r.trickHistory) == 0 {
 				return r.findFirstLeader()
@@ -177,17 +183,22 @@ func (r *Round) CurrentPlayer() int {
 	}
 }
 
-// findFirstLeader finds who leads the first trick
-// Normally left of dealer, but skips sitting-out partners in alone hands
+// findFirstLeader finds who leads the first trick: the player left of the
+// dealer or, against a lone hand, the player left of the lone maker. Seats
+// sitting out are skipped, so a lone defender always leads against a lone maker.
 func (r *Round) findFirstLeader() int {
-	leader := NextPlayer(r.dealer, r.numPlayers)
+	from := r.dealer
+	if r.alone {
+		from = r.maker
+	}
+	leader := NextPlayer(from, r.numPlayers)
 	for i := 0; i < r.numPlayers; i++ {
 		if !r.isSittingOut(leader) {
 			return leader
 		}
 		leader = NextPlayer(leader, r.numPlayers)
 	}
-	return NextPlayer(r.dealer, r.numPlayers)
+	return NextPlayer(from, r.numPlayers)
 }
 
 // nextToPlay returns the next player to play a card in the current trick
@@ -343,7 +354,7 @@ func (r *Round) handlePass(action PassAction) error {
 			// All passed in round 2. Stick-the-dealer is handled earlier (the
 			// dealer cannot reach this all-pass branch because they may not pass),
 			// so here we resolve via the misdeal rule. AllowMisdeal gates a classic
-			// throw-in: re-deal with the same dealer, no score.
+			// throw-in: no score, and the next dealer deals.
 			//
 			// Defensive fallback: if AllowMisdeal is somehow false here while
 			// stick-the-dealer is also off (a misconfiguration), bidding would
@@ -390,6 +401,11 @@ func (r *Round) handleCallTrump(action CallTrumpAction) error {
 	if action.PlayerIdx != r.currentBidder {
 		return ErrNotYourTurn
 	}
+	switch action.Suit {
+	case Clubs, Diamonds, Hearts, Spades:
+	default:
+		return PlayError("trump must be clubs, diamonds, hearts or spades")
+	}
 	if action.Suit == r.turnedCard.Suit {
 		return PlayError("cannot call the turned suit in round 2")
 	}
@@ -417,10 +433,6 @@ func (r *Round) handleCallTrump(action CallTrumpAction) error {
 // once the dealer has discarded). If the maker is going alone and the
 // defend-alone rule is on, it opens the defend-alone declaration window
 // (PhaseDefendAlone). Otherwise it starts play immediately.
-//
-// NOTE: AI and TUI support for PhaseDefendAlone is a follow-up; the standard
-// variant defaults AllowDefendAlone to false, so the default game path never
-// enters this phase and the app/AI are unaffected.
 func (r *Round) beginPostTrump() {
 	if r.rules.AllowDefendAlone && r.alone {
 		r.phase = PhaseDefendAlone
@@ -604,6 +616,11 @@ func (r *Round) completeTrick() {
 
 // Result returns the round result (only valid in PhaseRoundEnd)
 func (r *Round) Result() RoundResult {
+	// A throw-in has no makers, so nobody was euchred and nobody scores.
+	if r.maker < 0 {
+		return RoundResult{Makers: -1}
+	}
+
 	makerTricks := r.TeamTricksWon(r.makerTeam)
 
 	result := RoundResult{
@@ -630,12 +647,6 @@ func (r *Round) Result() RoundResult {
 	} else {
 		// Made it (3 or 4 tricks)
 		result.MakerPoints = 1
-	}
-
-	// Handle case where no trump was called (misdeal)
-	if r.maker < 0 {
-		result.MakerPoints = 0
-		result.DefendPoints = 0
 	}
 
 	return result

@@ -146,10 +146,10 @@ func (t *Trick) Clear() {
 
 // TrickResult contains the outcome of a completed trick
 type TrickResult struct {
-	Winner    int
-	Cards     []PlayedCard
-	LeadSuit  Suit
-	Trump     Suit
+	Winner     int
+	Cards      []PlayedCard
+	LeadSuit   Suit
+	Trump      Suit
 	WasTrumped bool
 }
 

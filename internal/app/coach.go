@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 
+	"github.com/BrandonDedolph/euchre/internal/ai/rule_based"
 	"github.com/BrandonDedolph/euchre/internal/engine"
 	"github.com/BrandonDedolph/euchre/internal/ui/theme"
 	"github.com/charmbracelet/lipgloss"
@@ -189,12 +190,20 @@ func (g *GamePlay) coachWould(decide func(*engine.GameState) engine.Card) engine
 }
 
 // gradeCard compares the human's played/discarded card to the coach's choice and
-// records short feedback shown in the coach box until the human's next turn.
+// records short feedback shown in the coach box until the human's next turn. It
+// runs just after the card was applied. Forced plays get no feedback, and a card
+// worth exactly the same as the coach's counts as a match.
 func (g *GamePlay) gradeCard(verb string, played, coachCard engine.Card) {
 	if !g.tutorial || g.coach == nil {
 		return
 	}
-	if played.Suit == coachCard.Suit && played.Rank == coachCard.Rank {
+	d := g.lastDecision(verb, played)
+	if d.forced() {
+		g.gradeGood = true
+		g.gradeMsg = ""
+		return
+	}
+	if played == coachCard {
 		g.gradeGood = true
 		if verb == "discard" {
 			g.gradeMsg = "Good pitch — Coach would discard the same card."
@@ -203,12 +212,93 @@ func (g *GamePlay) gradeCard(verb string, played, coachCard engine.Card) {
 		}
 		return
 	}
+	if d.equallyGood(played, coachCard) {
+		g.gradeGood = true
+		g.gradeMsg = fmt.Sprintf("Good — just as strong as Coach's pick, %s.", coachCard)
+		return
+	}
 	g.gradeGood = false
 	if verb == "discard" {
 		g.gradeMsg = fmt.Sprintf("Coach would have pitched %s instead.", coachCard)
 	} else {
 		g.gradeMsg = fmt.Sprintf("Coach would have played %s there.", coachCard)
 	}
+}
+
+// cardDecision is the situation in which the human chose a card.
+type cardDecision struct {
+	hand  []engine.Card // before the card left it; nil if unknown
+	trump engine.Suit
+	trick *engine.Trick // cards already on the table; nil for the dealer's discard
+	gone  []engine.Card // cards played to earlier tricks
+}
+
+// lastDecision rebuilds the situation the human faced from the state just after
+// their card was applied. The hand is left nil if the card can't be found there.
+func (g *GamePlay) lastDecision(verb string, played engine.Card) cardDecision {
+	d := cardDecision{trump: g.game.Trump()}
+	round := g.game.Round()
+	if round == nil {
+		return d
+	}
+	if verb == "discard" {
+		d.hand = append(g.game.Hand(g.humanPlayer), played)
+		return d
+	}
+
+	history := round.TrickHistory()
+	cards := round.CurrentTrick()
+	if len(cards) == 0 && len(history) > 0 { // the card finished the trick
+		cards = history[len(history)-1].Cards
+		history = history[:len(history)-1]
+	}
+	last := len(cards) - 1
+	if last < 0 || cards[last].Player != g.humanPlayer || cards[last].Card != played {
+		return d
+	}
+	d.hand = append(g.game.Hand(g.humanPlayer), played)
+	d.trick = engine.NewTrick(d.trump)
+	for _, pc := range cards[:last] {
+		d.trick.Play(pc.Player, pc.Card)
+	}
+	for _, tr := range history {
+		for _, pc := range tr.Cards {
+			d.gone = append(d.gone, pc.Card)
+		}
+	}
+	return d
+}
+
+// forced reports whether only one card could legally be played.
+func (d cardDecision) forced() bool {
+	return d.trick != nil && len(engine.LegalPlays(engine.NewHandWith(d.hand), d.trick)) == 1
+}
+
+// equallyGood reports whether two choices are worth the same: neighbours in a
+// suit, or, when throwing a card away, equal ranks from equally long side suits.
+func (d cardDecision) equallyGood(a, b engine.Card) bool {
+	if d.hand == nil {
+		return false
+	}
+	if rule_based.Interchangeable(a, b, d.hand, d.gone, d.trump) {
+		return true
+	}
+	throwing := d.trick == nil ||
+		d.trick.Size() > 0 && !d.trick.CanBeat(a) && !d.trick.CanBeat(b)
+	return throwing && a.Rank == b.Rank && !a.IsTrump(d.trump) && !b.IsTrump(d.trump) &&
+		suitCount(d.hand, a, d.trump) == suitCount(d.hand, b, d.trump)
+}
+
+// suitCount counts the cards in hand sharing c's effective suit (the left bower
+// counts as trump, not its printed suit).
+func suitCount(hand []engine.Card, c engine.Card, trump engine.Suit) int {
+	n := 0
+	for _, h := range hand {
+		if h.EffectiveSuit(trump) == c.EffectiveSuit(trump) {
+			n++
+		}
+	}
+	return n
 }
 
 // coachPickIndex returns the index in the human's hand of the card the coach
@@ -335,24 +425,23 @@ func seatPhrase(seat int, names []string) string {
 }
 
 // positionClue returns a short positional-play clause based on how many cards
-// have already been played when the human acts. Empty when nothing useful to
-// say. canWin = the recommended card actually beats the current winner.
+// have already been played when the human acts (3 meaning the human is last,
+// even in a three-handed trick). Empty when nothing useful to say. canWin = the
+// recommended card actually beats the current winner.
 func positionClue(playedSoFar int, partnerWinning, canWin bool) string {
+	if partnerWinning {
+		return "" // the advice is about partner, not position
+	}
 	switch playedSoFar {
 	case 1:
-		// 2nd hand: two opponents still to act behind you. The second-hand-low
-		// rationale only applies when an opponent leads/is winning — if your own
-		// partner is ahead, "duck under partner" is the right frame (said elsewhere).
-		if !canWin && !partnerWinning {
+		if !canWin {
 			return "Second hand plays low — save high cards for when they'll matter."
 		}
 	case 2:
-		// 3rd hand: only the last opponent acts after you.
-		if !partnerWinning && canWin {
-			return "Third hand high — win it now before the last player can."
+		if canWin {
+			return "Playing third, try to win it — only one opponent is left."
 		}
 	case 3:
-		// Last to act: full information.
 		if canWin {
 			return "You're last to act, so the minimum card that wins is enough."
 		}
@@ -386,6 +475,7 @@ type makerContext struct {
 	myTricks     int
 	theirTricks  int
 	tricksPlayed int
+	players      int // seats playing this hand; 0 means all four
 }
 
 func (g *GamePlay) makerContext() makerContext {
@@ -399,39 +489,53 @@ func (g *GamePlay) makerContext() makerContext {
 	mc.myTricks = round.TeamTricksWon(myTeam)
 	mc.theirTricks = round.TeamTricksWon(1 - myTeam)
 	mc.tricksPlayed = len(round.TrickHistory())
+	mc.players = 4
+	if round.IsAlone() {
+		mc.players = 3
+	}
 	return mc
 }
 
 // stakeClue folds the single most relevant maker/defender + trick-pressure
-// insight into one short clause, or "" when nothing pressing applies.
+// insight into one short clause, or "" when nothing pressing applies. It urges
+// taking the trick, so it only belongs beside a card that can.
 func (mc makerContext) stakeClue() string {
 	if mc.isMaker {
 		switch {
-		case mc.myTricks >= 3:
+		case mc.myTricks >= 3 && mc.theirTricks == 0:
 			return "You've made it — now press for the march."
+		case mc.myTricks >= 3:
+			return ""
 		case mc.myTricks == 2:
 			return "One more trick makes your bid — take it."
 		case mc.theirTricks == 2:
-			return "Two against you — you must take this or risk the euchre."
+			return "They have two — lose this one and you're euchred."
 		}
 		return ""
 	}
-	// Defending.
+	// Defending: three tricks for us is a euchre, three for them makes the bid.
 	switch {
-	case mc.theirTricks == 2:
-		return "You're defending — this trick stops the euchre, grab it."
 	case mc.myTricks == 2:
 		return "One more trick and they're euchred — fight for it."
+	case mc.theirTricks == 2:
+		return "You're defending and they need just one more — stop them here."
 	}
 	return ""
 }
 
 // tipBidRound1 advises on ordering up the turned card.
 func (g *GamePlay) tipBidRound1() string {
-	trump := g.game.TurnedCard().Suit
-	s := shapeOf(g.game.Hand(g.humanPlayer), trump)
+	turned := g.game.TurnedCard()
+	trump := turned.Suit
+	hand := g.game.Hand(g.humanPlayer)
+	strength := fmt.Sprintf("With %s as trump you'd hold", suitLabel(trump))
+	if g.game.Dealer() == g.humanPlayer {
+		hand = append(hand, turned)
+		strength = fmt.Sprintf("Picking up the %s, you'd hold", turned)
+	}
+	s := shapeOf(hand, trump)
 
-	strength := fmt.Sprintf("With %s as trump you'd hold %d trump", suitLabel(trump), s.trump)
+	strength += fmt.Sprintf(" %d trump", s.trump)
 	if bp := s.bowerPhrase(); bp != "" {
 		strength += " (" + bp + ")"
 	}
@@ -439,9 +543,6 @@ func (g *GamePlay) tipBidRound1() string {
 		strength += fmt.Sprintf(" plus %d off-suit ace%s", s.offAces, plural(s.offAces))
 	}
 	strength += "."
-	if g.game.Dealer() == g.humanPlayer {
-		strength += fmt.Sprintf(" As dealer you'd also pick up the %s.", g.game.TurnedCard())
-	}
 
 	dec := g.coach.DecideBid(engine.NewGameState(g.game), 1)
 	rec := "pass"
@@ -455,7 +556,7 @@ func (g *GamePlay) tipBidRound1() string {
 	seat := g.seatNote(g.game.Dealer())
 	body := strength + " Coach would " + rec + "."
 	if dec.Alone {
-		body += " Alone risks 2 to win 4 — worth it only with a near-sure hand."
+		body += " All five tricks alone pays 4; getting euchred still costs 2."
 	} else if seat != "" {
 		body += " " + seat
 	}
@@ -463,7 +564,8 @@ func (g *GamePlay) tipBidRound1() string {
 }
 
 // seatNote returns a one-line caution about bidding from the human's seat
-// relative to the dealer (left of dealer hands the dealer the turn-up;
+// relative to the dealer (either side of the dealer, ordering hands an opponent
+// the turn-up;
 // dealer's partner should be sure they want the dealer to take it).
 func (g *GamePlay) seatNote(dealer int) string {
 	switch (g.humanPlayer - dealer + 4) % 4 {
@@ -471,6 +573,8 @@ func (g *GamePlay) seatNote(dealer int) string {
 		return "Left of the dealer, ordering hands them the turn-up — bid only on real strength."
 	case 2:
 		return "You're the dealer's partner; order up only if you want them to take that card."
+	case 3:
+		return "Right of the dealer, ordering hands them the turn-up — bid only on real strength."
 	default:
 		return ""
 	}
@@ -481,7 +585,7 @@ func (g *GamePlay) tipBidRound2() string {
 	turnedDown := g.game.TurnedCard().Suit
 	dec := g.coach.DecideBid(engine.NewGameState(g.game), 2)
 	if dec.Pass {
-		return fmt.Sprintf("No suit gives you enough strength, so Coach would pass. (You can't name %s — it was turned down.)", suitLabel(turnedDown))
+		return fmt.Sprintf("No other suit gives you enough strength, so Coach would pass. (You can't name %s — it was turned down.)", suitLabel(turnedDown))
 	}
 
 	s := shapeOf(g.game.Hand(g.humanPlayer), dec.CallSuit)
@@ -489,7 +593,7 @@ func (g *GamePlay) tipBidRound2() string {
 	if dec.Alone {
 		rec += " and go alone"
 	}
-	reason := fmt.Sprintf("it's your strongest suit (%d trump", s.trump)
+	reason := fmt.Sprintf("it's your best suit (%d trump", s.trump)
 	if bp := s.bowerPhrase(); bp != "" {
 		reason += ", " + bp
 	}
@@ -501,7 +605,7 @@ func (g *GamePlay) tipBidRound2() string {
 	if dec.CallSuit.SameColor(turnedDown) {
 		body += " That's the next suit — same colour as the turn-down, often strong here."
 	} else if dec.Alone {
-		body += " Alone risks 2 to win 4 — worth it only with a near-sure hand."
+		body += " All five tricks alone pays 4; getting euchred still costs 2."
 	}
 	return body
 }
@@ -521,17 +625,10 @@ func (g *GamePlay) tipDiscard() string {
 // only when the chosen card actually empties a side suit, else the real reason.
 // Pure for unit testing.
 func discardTipText(card engine.Card, hand []engine.Card, trump engine.Suit) string {
-	// Count how many cards share the discard's effective suit (the left bower
-	// counts as trump, not its printed suit). If it's the only one, discarding
-	// it creates a void in that side suit.
-	suitCount := 0
-	for _, c := range hand {
-		if c.EffectiveSuit(trump) == card.EffectiveSuit(trump) {
-			suitCount++
-		}
+	if card.IsTrump(trump) {
+		return fmt.Sprintf("Coach discards %s — everything else you hold is stronger trump.", card)
 	}
-
-	if !card.IsTrump(trump) && suitCount == 1 {
+	if suitCount(hand, card, trump) == 1 {
 		return fmt.Sprintf("Coach discards %s — pitching your last %s empties that suit so you can trump in there later.", card, card.Suit.String())
 	}
 	if card.Rank == engine.Ace {
@@ -541,38 +638,25 @@ func discardTipText(card engine.Card, hand []engine.Card, trump engine.Suit) str
 }
 
 // tipDefendAlone advises whether to take a lone defense, derived from the
-// actual hand. It mirrors the AI's shouldDefendAlone criteria: you need a
-// realistic shot at 3 tricks single-handed (right bower, the left plus another
-// trump, 3+ trump, or 2 trump with a bower and an off-ace).
+// actual hand.
 func (g *GamePlay) tipDefendAlone() string {
 	trump := g.game.Trump()
 	return defendAloneTipText(shapeOf(g.game.Hand(g.humanPlayer), trump))
 }
 
-// defendAloneTipText mirrors the AI's shouldDefendAlone criteria from a hand
+// defendAloneTipText applies the AI's own test for defending alone to a hand
 // shape. Pure for unit testing.
 func defendAloneTipText(s handShape) string {
-	hasBower := s.rightBower || s.leftBower
-	strong := false
-	switch {
-	case s.rightBower && (s.trump >= 2 || s.offAces >= 1):
-		strong = true
-	case s.leftBower && s.trump >= 2:
-		strong = true
-	case s.trump >= 3:
-		strong = true
-	case s.trump >= 2 && hasBower && s.offAces >= 1:
-		strong = true
+	worthIt := rule_based.HandShape{
+		Trump:      s.trump,
+		RightBower: s.rightBower,
+		LeftBower:  s.leftBower,
+		OffAces:    s.offAces,
+	}.WorthDefendingAlone()
+	if worthIt {
+		return fmt.Sprintf("Worth defending alone — %d trump with %s gives a real shot at 3 tricks for 4 points.", s.trump, s.bowerPhrase())
 	}
-
-	if strong {
-		desc := fmt.Sprintf("%d trump", s.trump)
-		if bp := s.bowerPhrase(); bp != "" {
-			desc += " with " + bp
-		}
-		return fmt.Sprintf("Worth defending alone — %s gives a real shot at 3 tricks for 4 points.", desc)
-	}
-	return "Decline — defend alone only with a very strong hand (a bower plus trump support), and this hand falls short."
+	return "Decline — taking 3 tricks alone needs a bower and at least three trump, or close to it, and this hand falls short."
 }
 
 // tipPlay advises which card to play to the current trick, tailoring the reason
@@ -594,59 +678,117 @@ func (g *GamePlay) tipPlay() string {
 		return g.tipLead(card, trump, round)
 	}
 
-	return playTipText(card, trump, trick, g.humanPlayer, names, g.makerContext())
+	return playTipText(card, trump, trick, g.humanPlayer, names, g.makerContext(), g.game.Hand(g.humanPlayer)...)
 }
 
 // playTipText builds the follow/trump/pitch advice for a non-empty trick. Pure
 // so it can be unit-tested against constructed tricks; tipPlay supplies the
-// live game state.
-func playTipText(card engine.Card, trump engine.Suit, trick *engine.Trick, seat int, names []string, mc makerContext) string {
+// live game state. hand is what the player holds, used to say honestly whether
+// the pick was forced or passed something up; without it the pick is taken to be
+// the cheapest card available.
+func playTipText(card engine.Card, trump engine.Suit, trick *engine.Trick, seat int, names []string, mc makerContext, hand ...engine.Card) string {
 	led := trick.LeadSuit()
 	st := readTrick(trick, seat, trump)
 	canWin := st.hasWinner && cardBeats(card, st.winningCard, trump)
-	pos := positionClue(trick.Size(), st.partnerWinning, canWin)
-	stake := mc.stakeClue()
+	winner := seatPhrase(st.winnerSeat, names)
+
+	legal := engine.LegalPlays(engine.NewHandWith(hand), trick)
+	if len(legal) == 1 {
+		return fmt.Sprintf("Coach plays %s — it's the only card you can legally play.", card)
+	}
+	var couldWin, couldLose, sideCard, cheaper bool // what the pick passed up
+	for _, c := range legal {
+		wins := cardBeats(c, st.winningCard, trump)
+		couldWin = couldWin || wins
+		couldLose = couldLose || !wins
+		sideCard = sideCard || !c.IsTrump(trump)
+		if wins == canWin && c.IsTrump(trump) == card.IsTrump(trump) && cardLess(c, card, trump) {
+			cheaper = true
+		}
+	}
 
 	var msg string
 	switch {
+	case st.partnerWinning && canWin && couldLose:
+		// Going over partner on purpose.
+		msg = fmt.Sprintf("Coach plays %s — partner's %s is ahead, but Coach expects taking it over to work out better.", card, st.winningCard)
 	case card.EffectiveSuit(trump) == led:
 		// Following suit.
-		if st.partnerWinning {
+		switch {
+		case st.partnerWinning && canWin:
+			msg = fmt.Sprintf("Coach plays %s — your partner is winning, but every card you can play goes higher, so use the lowest.", card)
+		case st.partnerWinning:
 			msg = fmt.Sprintf("Coach plays %s — your partner is winning, so duck low and don't waste a high card.", card)
-		} else if canWin {
-			msg = fmt.Sprintf("Coach plays %s — %s is winning; beat it with the lowest card that does.", card, seatPhrase(st.winnerSeat, names))
-		} else {
-			msg = fmt.Sprintf("Coach plays %s — you must follow %s but can't beat %s, so throw your lowest.", card, suitLabel(led), seatPhrase(st.winnerSeat, names))
+		case canWin && cheaper:
+			msg = fmt.Sprintf("Coach plays %s — beat %s with more than the minimum, so it's harder to top.", card, winner)
+		case canWin:
+			msg = fmt.Sprintf("Coach plays %s — %s is winning; beat it with the lowest card that does.", card, winner)
+		case couldWin:
+			msg = fmt.Sprintf("Coach plays %s — you could beat %s, but your high card should be worth more later.", card, winner)
+		default:
+			msg = fmt.Sprintf("Coach plays %s — you must follow %s but can't beat %s, so throw your lowest.", card, suitLabel(led), winner)
 		}
 	case card.IsTrump(trump):
-		// Void in the lead suit, choosing to trump. When the partner was already
-		// winning, trumping in actually takes the trick FROM the partner — it's a
-		// forced overtrump, not a "partner keeps it" duck.
-		if st.partnerWinning {
+		// Void in the lead suit, playing trump.
+		switch {
+		case st.partnerWinning && !sideCard:
+			// Nothing but trump: this takes the trick FROM the partner, so it
+			// isn't a "partner keeps it" duck.
 			msg = fmt.Sprintf("Coach plays %s — you're void and hold only trump, so you must trump in even though your partner was winning; play your lowest.", card)
-		} else if canWin {
-			msg = fmt.Sprintf("Coach plays %s — you're void in %s, so trump over %s to steal it.", card, suitLabel(led), seatPhrase(st.winnerSeat, names))
-		} else {
-			msg = fmt.Sprintf("Coach plays %s — forced to trump but it can't beat %s, so spend your lowest.", card, seatPhrase(st.winnerSeat, names))
+		case canWin && cheaper:
+			msg = fmt.Sprintf("Coach plays %s — trump over %s to steal it, high enough that it's harder to top.", card, winner)
+		case canWin:
+			msg = fmt.Sprintf("Coach plays %s — you're void in %s, so trump over %s to steal it.", card, suitLabel(led), winner)
+		case sideCard:
+			msg = fmt.Sprintf("Coach plays %s — it won't take this trick, but your side cards look worth more later.", card)
+		case couldWin:
+			msg = fmt.Sprintf("Coach plays %s — you could beat %s, but your high trump should be worth more later.", card, winner)
+		default:
+			msg = fmt.Sprintf("Coach plays %s — forced to trump but it can't beat %s, so spend your lowest.", card, winner)
 		}
 	default:
 		// Void and discarding off-suit.
-		if st.partnerWinning {
-			msg = fmt.Sprintf("Coach plays %s — partner has the trick, so safely pitch your weakest loser.", card)
-		} else {
-			msg = fmt.Sprintf("Coach plays %s — you can't follow %s and can't win, so pitch your weakest loser.", card, suitLabel(led))
+		switch {
+		case st.partnerWinning:
+			msg = fmt.Sprintf("Coach plays %s — partner has the trick, so save your trump and pitch a side card.", card)
+		case couldWin:
+			msg = fmt.Sprintf("Coach plays %s — you could trump in, but Coach would rather save it and pitch a side card.", card)
+		default:
+			msg = fmt.Sprintf("Coach plays %s — you can't follow %s and can't win, so pitch a side card you won't need.", card, suitLabel(led))
 		}
 	}
 
-	// Append the single most relevant board-reading clue (stake pressure wins
-	// over generic positional advice when both apply).
-	if stake != "" {
-		return msg + " " + stake
+	// Append the single most relevant board-reading clue. Clues that urge taking
+	// the trick only go with a card that takes it from an opponent.
+	if canWin && !st.partnerWinning {
+		if stake := mc.stakeClue(); stake != "" {
+			return msg + " " + stake
+		}
 	}
-	if pos != "" {
+	pitching := card.EffectiveSuit(trump) != led && !canWin
+	if pitching || couldWin && !canWin || cheaper {
+		return msg // the reason already says it all
+	}
+	slot := trick.Size()
+	if slot == mc.players-1 {
+		slot = 3
+	}
+	if pos := positionClue(slot, st.partnerWinning, canWin); pos != "" {
 		return msg + " " + pos
 	}
 	return msg
+}
+
+// cardLess reports whether a is worth less than b, counting any trump above any
+// side card.
+func cardLess(a, b engine.Card, trump engine.Suit) bool {
+	if a.IsTrump(trump) != b.IsTrump(trump) {
+		return b.IsTrump(trump)
+	}
+	if a.IsTrump(trump) {
+		return a.TrumpValue(trump) < b.TrumpValue(trump)
+	}
+	return a.OffSuitValue() < b.OffSuitValue()
 }
 
 // cardBeats reports whether card a beats card b under trump (mirrors the AI's
@@ -671,31 +813,49 @@ func cardBeats(a, b engine.Card, trump engine.Suit) bool {
 }
 
 // tipLead explains the rationale behind the coach's lead, matched to the card
-// it actually picked: draw trump, cash an off-ace, or lead low to preserve.
+// it actually picked.
 func (g *GamePlay) tipLead(card engine.Card, trump engine.Suit, round *engine.Round) string {
 	hand := g.game.Hand(g.humanPlayer)
 	seen := trumpSeen(round.TrickHistory(), round.CurrentTrick(), trump)
-	return leadTipText(card, trump, shapeOf(hand, trump), seen)
+	return leadTipText(card, trump, shapeOf(hand, trump), seen, hand...)
 }
 
 // leadTipText explains the lead rationale matched to the card actually chosen.
-// Pure for unit testing.
-func leadTipText(card engine.Card, trump engine.Suit, s handShape, trumpSeenCount int) string {
-	// Trump-counting insight: if most trump are already gone, a remaining off-ace
-	// is likely boss.
-	var note string
-	if trumpSeenCount >= 5 && card.Rank == engine.Ace && !card.IsTrump(trump) {
-		note = " Most trump are gone, so your ace should be boss now."
+// hand is optional; without it the pick is taken to be the usual one of its
+// kind. Pure for unit testing.
+func leadTipText(card engine.Card, trump engine.Suit, s handShape, trumpSeenCount int, hand ...engine.Card) string {
+	if len(hand) == 1 {
+		return fmt.Sprintf("Coach leads %s — it's your last card.", card)
+	}
+	highest, lowest := true, true // among your trump, or among your side cards
+	for _, c := range hand {
+		if c.IsTrump(trump) == card.IsTrump(trump) {
+			highest = highest && !cardLess(card, c, trump)
+			lowest = lowest && !cardLess(c, card, trump)
+		}
 	}
 
 	switch {
+	case card.IsTrump(trump) && s.trump >= 2 && highest:
+		return fmt.Sprintf("Coach leads %s — with %d trump, lead high to draw out the opponents' trump.", card, s.trump)
 	case card.IsTrump(trump) && s.trump >= 2:
-		return fmt.Sprintf("Coach leads %s — with %d trump, lead high to draw out the opponents' trump.", card, s.trump) + note
-	case card.Rank == engine.Ace && !card.IsTrump(trump):
-		return fmt.Sprintf("Coach leads %s — cash a sure off-suit ace for a quick trick while it's safe.", card) + note
+		return fmt.Sprintf("Coach leads %s — a smaller trump still pulls trump from the others and keeps your best one in hand.", card)
 	case card.IsTrump(trump):
-		return fmt.Sprintf("Coach leads %s — lead your lowest trump to preserve your bowers.", card) + note
+		return fmt.Sprintf("Coach leads %s — your only trump, but it makes everyone else follow with theirs.", card)
+	case card.Rank == engine.Ace:
+		msg := fmt.Sprintf("Coach leads %s — only a trump can beat an off-suit ace.", card)
+		switch {
+		case trumpSeenCount+s.trump >= 7:
+			return msg + " Nobody else has any left, so it can't lose."
+		case trumpSeenCount >= 5:
+			return msg + " Most trump are gone, so it has a good chance."
+		}
+		return msg + " Cash it before opponents run out of the suit."
+	case !lowest:
+		return fmt.Sprintf("Coach leads %s — judging by the cards still out, this side card is your best lead.", card)
+	case s.trump > 0:
+		return fmt.Sprintf("Coach leads %s — lead low off-suit to keep your trump back for later.", card)
 	default:
-		return fmt.Sprintf("Coach leads %s — lead low off-suit to keep your trump back for later.", card) + note
+		return fmt.Sprintf("Coach leads %s — with no trump, lead low and hope your partner can take it.", card)
 	}
 }

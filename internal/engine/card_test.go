@@ -130,13 +130,13 @@ func TestIsLeftBower(t *testing.T) {
 		trump    Suit
 		expected bool
 	}{
-		{Card{Diamonds, Jack}, Hearts, true},   // Red jack when hearts trump
-		{Card{Hearts, Jack}, Diamonds, true},   // Red jack when diamonds trump
-		{Card{Clubs, Jack}, Spades, true},      // Black jack when spades trump
-		{Card{Spades, Jack}, Clubs, true},      // Black jack when clubs trump
-		{Card{Hearts, Jack}, Hearts, false},    // Right bower, not left
-		{Card{Spades, Jack}, Hearts, false},    // Wrong color
-		{Card{Diamonds, Ace}, Hearts, false},   // Not a jack
+		{Card{Diamonds, Jack}, Hearts, true}, // Red jack when hearts trump
+		{Card{Hearts, Jack}, Diamonds, true}, // Red jack when diamonds trump
+		{Card{Clubs, Jack}, Spades, true},    // Black jack when spades trump
+		{Card{Spades, Jack}, Clubs, true},    // Black jack when clubs trump
+		{Card{Hearts, Jack}, Hearts, false},  // Right bower, not left
+		{Card{Spades, Jack}, Hearts, false},  // Wrong color
+		{Card{Diamonds, Ace}, Hearts, false}, // Not a jack
 	}
 
 	for _, tt := range tests {
@@ -154,9 +154,9 @@ func TestEffectiveSuit(t *testing.T) {
 	}{
 		{Card{Hearts, Ace}, Hearts, Hearts},
 		{Card{Hearts, Ace}, Spades, Hearts},
-		{Card{Diamonds, Jack}, Hearts, Hearts},  // Left bower belongs to trump
-		{Card{Clubs, Jack}, Spades, Spades},     // Left bower belongs to trump
-		{Card{Hearts, Jack}, Hearts, Hearts},    // Right bower
+		{Card{Diamonds, Jack}, Hearts, Hearts}, // Left bower belongs to trump
+		{Card{Clubs, Jack}, Spades, Spades},    // Left bower belongs to trump
+		{Card{Hearts, Jack}, Hearts, Hearts},   // Right bower
 		{Card{Spades, Nine}, Clubs, Spades},
 	}
 
@@ -175,10 +175,10 @@ func TestIsTrump(t *testing.T) {
 	}{
 		{Card{Hearts, Ace}, Hearts, true},
 		{Card{Hearts, Nine}, Hearts, true},
-		{Card{Diamonds, Jack}, Hearts, true},  // Left bower is trump
+		{Card{Diamonds, Jack}, Hearts, true}, // Left bower is trump
 		{Card{Spades, Ace}, Hearts, false},
-		{Card{Clubs, Jack}, Hearts, false},    // Wrong color jack
-		{Card{NoSuit, Joker}, Hearts, true},   // Joker is always trump
+		{Card{Clubs, Jack}, Hearts, false},  // Wrong color jack
+		{Card{NoSuit, Joker}, Hearts, true}, // Joker is always trump
 	}
 
 	for _, tt := range tests {

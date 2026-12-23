@@ -24,7 +24,7 @@ func NewMainMenu() *MainMenu {
 		},
 		{
 			Label:       "Learn to Play",
-			Description: "Guided lessons on the rules and strategy",
+			Description: "Guided lessons on the rules of Euchre",
 		},
 		{
 			Label:       "Interactive Tutorial",
@@ -97,14 +97,7 @@ func (m *MainMenu) handleSelect() (tea.Model, tea.Cmd) {
 
 // View implements tea.Model
 func (m *MainMenu) View() string {
-	width := m.width
-	height := m.height
-	if width == 0 {
-		width = 80
-	}
-	if height == 0 {
-		height = 24
-	}
+	width, height := screenSize(m.width, m.height)
 
 	// ASCII art title (each line padded to same width)
 	title := `███████╗██╗   ██╗ ██████╗██╗  ██╗██████╗ ███████╗
@@ -114,34 +107,16 @@ func (m *MainMenu) View() string {
 ███████╗╚██████╔╝╚██████╗██║  ██║██║  ██║███████╗
 ╚══════╝ ╚═════╝  ╚═════╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝`
 
-	titleStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#3498DB")).
-		Bold(true)
-
+	titleStyle := theme.Current.Primary.Bold(true)
 	subtitle := theme.Current.Subtitle.Render("Learn and play the classic trick-taking card game")
-
-	// Wrap menu in content box
-	menuBox := theme.Current.ContentBox.
-		Width(48).
-		Render(m.menu.Render())
-
+	menuBox := theme.Current.ContentBox.Width(48).Render(m.menu.Render())
 	help := theme.Current.Help.Render("↑/↓ or j/k: Navigate • Enter: Select • Esc: Quit")
+	smallTitle := titleStyle.Render("E U C H R E")
 
-	// Center all elements
-	titleRendered := titleStyle.Render(title)
-	titleWidth := lipgloss.Width(titleRendered)
-
-	innerContent := titleRendered + "\n" +
-		lipgloss.PlaceHorizontal(titleWidth, lipgloss.Center, subtitle) + "\n\n" +
-		lipgloss.PlaceHorizontal(titleWidth, lipgloss.Center, menuBox) + "\n\n" +
-		lipgloss.PlaceHorizontal(titleWidth, lipgloss.Center, help)
-
-	// Center content and wrap in screen border
-	centeredContent := lipgloss.Place(width-4, height-4, lipgloss.Center, lipgloss.Center, innerContent)
-	screenBox := theme.Current.ScreenBorder.
-		Width(width - 2).
-		Height(height - 2).
-		Render(centeredContent)
-
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, screenBox)
+	return framedScreen(width, height,
+		lipgloss.JoinVertical(lipgloss.Center, titleStyle.Render(title), subtitle, "", menuBox, "", help),
+		lipgloss.JoinVertical(lipgloss.Center, smallTitle, subtitle, "", menuBox, "", help),
+		lipgloss.JoinVertical(lipgloss.Center, smallTitle, "", m.menu.RenderItems(), "",
+			theme.Current.Help.Render("Enter: Select • Esc: Quit")),
+	)
 }

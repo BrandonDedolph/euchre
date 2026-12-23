@@ -133,7 +133,7 @@ func registerTrumpLessons() {
 					RightLabel: "Discard",
 					Caption:    "Trump to win, or discard to save trump for later",
 				},
-				TextAfter: "Strategic choice: Trump if you can win!",
+				TextAfter: "Trump in to beat an opponent. If your partner\nis already winning, discard and save it.",
 			},
 		},
 	})
@@ -175,6 +175,7 @@ You called trump, so you're expected to win.`,
 
 This is a big swing - you expected to score but
 instead your opponents score double.`,
+				TextAfter: "Optional \"defend alone\" rule: a defender who\neuchres a lone maker single-handed scores 4.",
 			},
 			{
 				Title:      "Going Alone",

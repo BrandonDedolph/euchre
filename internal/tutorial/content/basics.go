@@ -38,10 +38,10 @@ func registerBasicsLessons() {
 				Visual: &tutorial.VisualElement{
 					Type: tutorial.VisualTrickDemo,
 					Cards: []engine.Card{
-						{Suit: engine.Hearts, Rank: engine.King},    // You
-						{Suit: engine.Hearts, Rank: engine.Nine},    // Left
-						{Suit: engine.Hearts, Rank: engine.Ace},     // Partner - winner
-						{Suit: engine.Hearts, Rank: engine.Ten},     // Right
+						{Suit: engine.Hearts, Rank: engine.King}, // You
+						{Suit: engine.Hearts, Rank: engine.Nine}, // Left
+						{Suit: engine.Hearts, Rank: engine.Ace},  // Partner - winner
+						{Suit: engine.Hearts, Rank: engine.Ten},  // Right
 					},
 					Caption: "The highest card wins the trick",
 					Annotations: []tutorial.CardAnnotation{
@@ -180,7 +180,7 @@ func registerBasicsLessons() {
 				TextAfter: "3 tricks = You win the hand!",
 			},
 			{
-				Title:      "Scoring",
+				Title: "Scoring",
 				TextBefore: `Points depend on how many tricks you win:
 
   ●●●○○  3-4 tricks = 1 point
@@ -226,8 +226,8 @@ Your team calls trump, so you must win at least 3.`,
 				Visual: &tutorial.VisualElement{
 					Type: tutorial.VisualTrickDemo,
 					Cards: []engine.Card{
-						{Suit: engine.Spades, Rank: engine.Ace},   // You led
-						{Suit: engine.Spades, Rank: engine.King},  // Left followed
+						{Suit: engine.Spades, Rank: engine.Ten},   // You led
+						{Suit: engine.Spades, Rank: engine.King},  // Left took the lead
 						{Suit: engine.Hearts, Rank: engine.Nine},  // Partner trumped!
 						{Suit: engine.Spades, Rank: engine.Queen}, // Right followed
 					},
@@ -237,7 +237,7 @@ Your team calls trump, so you must win at least 3.`,
 						{CardIndex: 2, Label: "Trump wins!", Style: tutorial.AnnotationWinner},
 					},
 				},
-				TextAfter: "Hearts is trump. Partner's 9♥ beats all the spades!",
+				TextAfter: "Hearts is trump. Partner's 9♥ beats the K♠!",
 			},
 			{
 				Title:      "Choosing Trump",

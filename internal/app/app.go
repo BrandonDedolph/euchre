@@ -39,8 +39,21 @@ func New() *App {
 	return app
 }
 
-// Init implements tea.Model
+// NewPlaying creates an App that opens straight into a game with the default
+// settings, skipping the main menu.
+func NewPlaying() *App {
+	app := New()
+	app.currentScreen = ScreenGamePlay
+	app.screenModels[ScreenGamePlay] = NewGamePlay()
+	return app
+}
+
+// Init implements tea.Model. It starts whatever the opening screen needs (the
+// deal animation, when launching directly into a game).
 func (a *App) Init() tea.Cmd {
+	if model, ok := a.screenModels[a.currentScreen]; ok {
+		return model.Init()
+	}
 	return nil
 }
 

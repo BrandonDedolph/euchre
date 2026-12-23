@@ -1,3 +1,7 @@
+# This is a single-module repo; ignore any go.work in a parent directory, which
+# would otherwise make every go command fail.
+export GOWORK := off
+
 .PHONY: build test run clean lint help
 
 # Default target
