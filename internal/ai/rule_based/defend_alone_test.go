@@ -57,11 +57,11 @@ func TestShouldDefendAlone_StrongHandAccepts(t *testing.T) {
 	}
 }
 
-func TestShouldDefendAlone_RightBowerWithSupportAccepts(t *testing.T) {
+func TestShouldDefendAlone_RightBowerWithOneTrumpDeclines(t *testing.T) {
 	trump := engine.Hearts
 
-	// Right bower + exactly one other trump (only 2 trump total, no off-ace):
-	// exercises the bower-with-support branch, NOT the 3+ trump branch.
+	// Two trump and no side aces: simulated, this takes three tricks alone about
+	// 3% of the time and costs more than defending with a partner.
 	hand := []engine.Card{
 		{Suit: engine.Hearts, Rank: engine.Jack}, // Right bower
 		{Suit: engine.Hearts, Rank: engine.King}, // Second trump
@@ -70,15 +70,15 @@ func TestShouldDefendAlone_RightBowerWithSupportAccepts(t *testing.T) {
 		{Suit: engine.Clubs, Rank: engine.Nine},
 	}
 
-	if !shouldDefendAlone(hand, trump) {
-		t.Error("should accept with the right bower plus a second trump")
+	if shouldDefendAlone(hand, trump) {
+		t.Error("should decline with the right bower plus only one more trump")
 	}
 }
 
-func TestShouldDefendAlone_ThreeTrumpAccepts(t *testing.T) {
+func TestShouldDefendAlone_ThreeTrumpNeedsABower(t *testing.T) {
 	trump := engine.Spades
 
-	// Three trump (no bowers) is enough trump length to try.
+	// Three trump without a bower loses to the maker's bowers.
 	hand := []engine.Card{
 		{Suit: engine.Spades, Rank: engine.Ace},
 		{Suit: engine.Spades, Rank: engine.King},
@@ -87,8 +87,13 @@ func TestShouldDefendAlone_ThreeTrumpAccepts(t *testing.T) {
 		{Suit: engine.Diamonds, Rank: engine.Nine},
 	}
 
+	if shouldDefendAlone(hand, trump) {
+		t.Error("should decline three trump with no bower")
+	}
+
+	hand[2] = engine.Card{Suit: engine.Spades, Rank: engine.Jack}
 	if !shouldDefendAlone(hand, trump) {
-		t.Error("should accept defending alone with three trump cards")
+		t.Error("should accept three trump including the right bower")
 	}
 }
 

@@ -60,11 +60,11 @@ type Theme struct {
 	PanelBorder lipgloss.Style // side-panel divider color
 
 	// Visual lesson elements
-	AnnotationLabel  lipgloss.Style
-	WinnerHighlight  lipgloss.Style
-	LoserDim         lipgloss.Style
-	VisualCaption    lipgloss.Style
-	LessonText       lipgloss.Style
+	AnnotationLabel lipgloss.Style
+	WinnerHighlight lipgloss.Style
+	LoserDim        lipgloss.Style
+	VisualCaption   lipgloss.Style
+	LessonText      lipgloss.Style
 }
 
 // Default returns the default theme
@@ -132,7 +132,7 @@ func Default() *Theme {
 
 		// Menu
 		MenuItem: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFF8E7")).
+			Foreground(ColText).
 			PaddingLeft(2),
 		MenuItemSelected: lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#FFFFFF")).
@@ -173,7 +173,7 @@ func Default() *Theme {
 			Foreground(ColMuted).
 			Italic(true),
 		LessonText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFF8E7")),
+			Foreground(ColText),
 	}
 }
 

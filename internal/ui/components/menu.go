@@ -84,7 +84,15 @@ func (m *Menu) Render() string {
 	}
 	sb.WriteString(descStyle.Render(desc))
 	sb.WriteString("\n\n")
+	sb.WriteString(m.RenderItems())
 
+	return sb.String()
+}
+
+// RenderItems returns just the selectable rows, without the title or the
+// description of the current item (used where space is tight).
+func (m *Menu) RenderItems() string {
+	lines := make([]string, len(m.Items))
 	for i, item := range m.Items {
 		var line string
 		if i == m.Selected {
@@ -95,9 +103,8 @@ func (m *Menu) Render() string {
 			line = theme.Current.MenuItem.Render("  " + item.Label)
 		}
 
-		sb.WriteString(line)
-		sb.WriteString("\n")
+		lines[i] = line
 	}
 
-	return sb.String()
+	return strings.Join(lines, "\n")
 }

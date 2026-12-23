@@ -41,7 +41,7 @@ func TestTrickWinner_HighestOfLeadSuit(t *testing.T) {
 
 	// All follow suit, highest wins
 	trick.Play(0, Card{Spades, Nine})
-	trick.Play(1, Card{Spades, Ace})  // Highest
+	trick.Play(1, Card{Spades, Ace}) // Highest
 	trick.Play(2, Card{Spades, King})
 	trick.Play(3, Card{Spades, Ten})
 
@@ -54,7 +54,7 @@ func TestTrickWinner_HighestOfLeadSuit(t *testing.T) {
 func TestTrickWinner_TrumpBeatsOffSuit(t *testing.T) {
 	trick := NewTrick(Hearts)
 
-	trick.Play(0, Card{Spades, Ace})  // Lead with A♠
+	trick.Play(0, Card{Spades, Ace}) // Lead with A♠
 	trick.Play(1, Card{Spades, King})
 	trick.Play(2, Card{Hearts, Nine}) // Trump with lowly 9♥
 	trick.Play(3, Card{Spades, Queen})
@@ -69,8 +69,8 @@ func TestTrickWinner_HighestTrumpWins(t *testing.T) {
 	trick := NewTrick(Hearts)
 
 	trick.Play(0, Card{Spades, Ace})
-	trick.Play(1, Card{Hearts, Nine})  // Low trump
-	trick.Play(2, Card{Hearts, Ace})   // High trump
+	trick.Play(1, Card{Hearts, Nine}) // Low trump
+	trick.Play(2, Card{Hearts, Ace})  // High trump
 	trick.Play(3, Card{Hearts, Ten})
 
 	winner := trick.Winner()
@@ -83,8 +83,8 @@ func TestTrickWinner_RightBowerBeatsAll(t *testing.T) {
 	trick := NewTrick(Hearts)
 
 	trick.Play(0, Card{Hearts, Ace})
-	trick.Play(1, Card{Hearts, Jack})    // Right bower
-	trick.Play(2, Card{Diamonds, Jack})  // Left bower
+	trick.Play(1, Card{Hearts, Jack})   // Right bower
+	trick.Play(2, Card{Diamonds, Jack}) // Left bower
 	trick.Play(3, Card{Hearts, King})
 
 	winner := trick.Winner()
@@ -110,10 +110,10 @@ func TestTrickWinner_LeftBowerBeatsAce(t *testing.T) {
 func TestTrickWinner_OffSuitCantWin(t *testing.T) {
 	trick := NewTrick(Hearts)
 
-	trick.Play(0, Card{Spades, Nine})   // Lead
-	trick.Play(1, Card{Clubs, Ace})     // Can't follow, discards high
-	trick.Play(2, Card{Spades, Ten})    // Follows
-	trick.Play(3, Card{Diamonds, Ace})  // Can't follow, discards high
+	trick.Play(0, Card{Spades, Nine})  // Lead
+	trick.Play(1, Card{Clubs, Ace})    // Can't follow, discards high
+	trick.Play(2, Card{Spades, Ten})   // Follows
+	trick.Play(3, Card{Diamonds, Ace}) // Can't follow, discards high
 
 	winner := trick.Winner()
 	if winner != 2 {
@@ -359,7 +359,7 @@ func TestTrickWinner_UserScenario(t *testing.T) {
 	// East should win with the Ace
 	trick := NewTrick(Hearts)
 
-	trick.Play(3, Card{Spades, Ace})  // East leads with A♠
+	trick.Play(3, Card{Spades, Ace})   // East leads with A♠
 	trick.Play(2, Card{Spades, Queen}) // Partner plays Q♠
 	trick.Play(1, Card{Spades, Ten})   // West plays 10♠
 	trick.Play(0, Card{Spades, Jack})  // You play J♠

@@ -37,6 +37,7 @@ type CardView struct {
 	Style   CardStyle
 	FaceUp  bool
 	Compact bool
+	Small   bool // 5x3 card for the short board
 	// Trump, when set (not NoSuit), lets the card flag itself as the left bower
 	// — the off-suit jack that actually plays as trump — with a small trump pip.
 	Trump engine.Suit
@@ -51,6 +52,7 @@ func NewCardView(card engine.Card) *CardView {
 		Card:   card,
 		Style:  CardStyleNormal,
 		FaceUp: true,
+		Trump:  engine.NoSuit, // the zero Suit is Clubs, which would flag J♠
 	}
 }
 
@@ -64,7 +66,33 @@ func (c *CardView) Render() string {
 		return c.renderCompact()
 	}
 
+	if c.Small {
+		return c.renderSmall()
+	}
+
 	return c.renderFull()
+}
+
+// renderSmall renders a 5x3 card: rank and suit on one line inside a border.
+func (c *CardView) renderSmall() string {
+	_, borderStyle, _ := c.getStyles()
+	fg, bg := lipgloss.Color("#000000"), lipgloss.Color("#FFFFFF")
+	if c.Card.Suit == engine.Hearts || c.Card.Suit == engine.Diamonds {
+		fg = lipgloss.Color("#E74C3C")
+	}
+	if c.Style == CardStyleDisabled {
+		fg, bg = lipgloss.Color("#666666"), lipgloss.Color("#CCCCCC")
+	}
+	face := lipgloss.NewStyle().Foreground(fg).Background(bg).Width(3).Align(lipgloss.Right).
+		Render(c.Card.Rank.String() + c.Card.Suit.Symbol())
+
+	tl, tr, bl, br, h, v := "┌", "┐", "└", "┘", "─", "│"
+	if c.Style.hasDoubleBorder() {
+		tl, tr, bl, br, h, v = "╔", "╗", "╚", "╝", "═", "║"
+	}
+	rule := strings.Repeat(h, 3)
+	border := borderStyle.Render
+	return border(tl+rule+tr) + "\n" + border(v) + face + border(v) + "\n" + border(bl+rule+br)
 }
 
 // renderFull renders a full-size card

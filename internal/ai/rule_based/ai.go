@@ -5,35 +5,41 @@ import (
 	"github.com/BrandonDedolph/euchre/internal/engine"
 )
 
-// AI implements a rule-based Euchre AI player
+// AI implements a rule-based Euchre AI player.
+//
+// The levels differ in how they play as well as how they bid:
+//   - Easy bids timidly and has a beginner's card habits (see noviceChoice).
+//   - Medium bids and plays soundly, but only looks at the current trick.
+//   - Hard also remembers what has been played and who is out of which suit,
+//     and tests its options against many layouts of the cards it can't see.
+//
+// No level looks at another player's cards.
 type AI struct {
 	name       string
 	playerIdx  int
 	difficulty ai.Difficulty
 	bidder     *BiddingEvaluator
 	player     *PlayStrategy
+	planner    *planner // Hard only
 }
 
 // New creates a new rule-based AI
 func New(name string, playerIdx int, difficulty ai.Difficulty) *AI {
-	// Set bidding threshold based on difficulty
-	threshold := 55 // Medium default
-	switch difficulty {
-	case ai.DifficultyEasy:
-		threshold = 65 // More conservative
-	case ai.DifficultyMedium:
-		threshold = 55
-	case ai.DifficultyHard:
-		threshold = 45 // More aggressive
-	}
-
-	return &AI{
+	a := &AI{
 		name:       name,
 		playerIdx:  playerIdx,
 		difficulty: difficulty,
-		bidder:     NewBiddingEvaluator(threshold),
+		bidder:     NewBiddingEvaluator(breakEven),
 		player:     NewPlayStrategy(),
 	}
+	switch difficulty {
+	case ai.DifficultyEasy:
+		a.bidder = NewBiddingEvaluator(breakEven + 10)
+		a.player = NewNovicePlayStrategy()
+	case ai.DifficultyHard:
+		a.planner = &planner{}
+	}
+	return a
 }
 
 // Name returns the AI's display name
@@ -48,6 +54,10 @@ func (a *AI) Difficulty() ai.Difficulty {
 
 // DecideBid decides what to do during bidding
 func (a *AI) DecideBid(state *engine.GameState, bidRound int) engine.BidDecision {
+	if a.planner != nil {
+		return a.planner.bid(observe(state, a.playerIdx), bidRound)
+	}
+
 	hand := state.Hand(a.playerIdx)
 	turnedCard := state.TurnedCard()
 	dealer := state.Dealer()
@@ -93,6 +103,10 @@ func (a *AI) DecidePlay(state *engine.GameState) engine.Card {
 		return engine.Card{}
 	}
 
+	if a.planner != nil {
+		return a.planner.play(observe(state, a.playerIdx))
+	}
+
 	trick := engine.NewTrick(trump)
 	for _, pc := range round.CurrentTrick() {
 		trick.Play(pc.Player, pc.Card)
@@ -104,74 +118,20 @@ func (a *AI) DecidePlay(state *engine.GameState) engine.Card {
 // DecideDiscard chooses which card to discard when dealer picks up
 func (a *AI) DecideDiscard(state *engine.GameState, hand []engine.Card) engine.Card {
 	turnedCard := state.TurnedCard()
+	if a.difficulty == ai.DifficultyEasy {
+		return selectNoviceDiscard(hand, turnedCard)
+	}
 	return a.bidder.SelectDiscard(hand, turnedCard)
 }
 
 // DecideDefendAlone decides whether to declare a lone defense against a lone
-// maker. Defending alone is high risk: you must take 3+ of 5 tricks single-
-// handed to euchre the maker (for 4 points), so the AI is conservative and
-// declines unless the hand is genuinely strong against the known trump.
+// maker. It is a long shot, so all but the strongest hands decline.
 func (a *AI) DecideDefendAlone(state *engine.GameState) bool {
-	hand := state.Hand(a.playerIdx)
-	trump := state.Trump()
-	return shouldDefendAlone(hand, trump)
+	return shouldDefendAlone(state.Hand(a.playerIdx), state.Trump())
 }
 
-// shouldDefendAlone is a pure helper that decides whether a hand is strong
-// enough to defend alone against a lone maker for the given trump suit.
-//
-// It is deliberately conservative (declining is the default). It only accepts
-// when the hand offers a realistic shot at 3 tricks single-handed:
-//   - holds the right bower, OR
-//   - holds the left bower plus at least one other trump, OR
-//   - holds 3 or more trump cards, OR
-//   - holds 2 trump including a bower plus an off-suit ace.
 func shouldDefendAlone(hand []engine.Card, trump engine.Suit) bool {
-	if trump == engine.NoSuit {
-		return false
-	}
-
-	trumpCount := 0
-	hasRightBower := false
-	hasLeftBower := false
-	offAces := 0
-	for _, card := range hand {
-		if card.IsTrump(trump) {
-			trumpCount++
-			if card.IsRightBower(trump) {
-				hasRightBower = true
-			}
-			if card.IsLeftBower(trump) {
-				hasLeftBower = true
-			}
-		} else if card.Rank == engine.Ace {
-			offAces++
-		}
-	}
-	hasBower := hasRightBower || hasLeftBower
-
-	// Right bower is the single strongest card; combined with any other trump
-	// or off-ace it gives a strong lone defense. Require it not be totally bare.
-	if hasRightBower && (trumpCount >= 2 || offAces >= 1) {
-		return true
-	}
-
-	// Left bower backed by another trump.
-	if hasLeftBower && trumpCount >= 2 {
-		return true
-	}
-
-	// Lots of trump length.
-	if trumpCount >= 3 {
-		return true
-	}
-
-	// Two trump including a bower, plus an off-suit ace for an extra trick.
-	if trumpCount >= 2 && hasBower && offAces >= 1 {
-		return true
-	}
-
-	return false
+	return trump != engine.NoSuit && ShapeOf(hand, trump).WorthDefendingAlone()
 }
 
 // CreateAIPlayers creates AI players for a game

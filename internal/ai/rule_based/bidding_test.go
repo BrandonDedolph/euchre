@@ -11,8 +11,8 @@ func TestBiddingEvaluator_EvaluateRound1_StrongHand(t *testing.T) {
 
 	// Strong hand with right bower, left bower, and ace of trump
 	hand := []engine.Card{
-		{Suit: engine.Hearts, Rank: engine.Jack},    // Right bower
-		{Suit: engine.Diamonds, Rank: engine.Jack},  // Left bower
+		{Suit: engine.Hearts, Rank: engine.Jack},   // Right bower
+		{Suit: engine.Diamonds, Rank: engine.Jack}, // Left bower
 		{Suit: engine.Hearts, Rank: engine.Ace},
 		{Suit: engine.Spades, Rank: engine.Ace},
 		{Suit: engine.Clubs, Rank: engine.King},
@@ -82,8 +82,8 @@ func TestBiddingEvaluator_EvaluateRound2(t *testing.T) {
 
 	// Hand with good spades
 	hand := []engine.Card{
-		{Suit: engine.Spades, Rank: engine.Jack},  // Would be right bower
-		{Suit: engine.Clubs, Rank: engine.Jack},   // Would be left bower
+		{Suit: engine.Spades, Rank: engine.Jack}, // Would be right bower
+		{Suit: engine.Clubs, Rank: engine.Jack},  // Would be left bower
 		{Suit: engine.Spades, Rank: engine.Ace},
 		{Suit: engine.Hearts, Rank: engine.Ace},
 		{Suit: engine.Diamonds, Rank: engine.King},
@@ -135,12 +135,12 @@ func TestBiddingEvaluator_SelectDiscard(t *testing.T) {
 	evaluator := NewBiddingEvaluator(55)
 
 	hand := []engine.Card{
-		{Suit: engine.Hearts, Rank: engine.Jack},   // Right bower - keep!
-		{Suit: engine.Hearts, Rank: engine.Ace},    // Strong trump - keep!
-		{Suit: engine.Spades, Rank: engine.Ace},    // Off-ace - keep!
-		{Suit: engine.Clubs, Rank: engine.Nine},    // Weak - discard this
-		{Suit: engine.Hearts, Rank: engine.Nine},   // Picked up card
-		{Suit: engine.Diamonds, Rank: engine.Ten},  // Weak
+		{Suit: engine.Hearts, Rank: engine.Jack},  // Right bower - keep!
+		{Suit: engine.Hearts, Rank: engine.Ace},   // Strong trump - keep!
+		{Suit: engine.Spades, Rank: engine.Ace},   // Off-ace - keep!
+		{Suit: engine.Clubs, Rank: engine.Nine},   // Weak - discard this
+		{Suit: engine.Hearts, Rank: engine.Nine},  // Picked up card
+		{Suit: engine.Diamonds, Rank: engine.Ten}, // Weak
 	}
 	turnedCard := engine.Card{Suit: engine.Hearts, Rank: engine.Nine}
 

@@ -45,8 +45,8 @@ Key engine concepts:
 
 Variants are registered via init() and retrieved from a global registry:
 ```go
-import _ "github.com/bran/euchre/internal/variants/standard" // Auto-registers
-variants.Get("standard")
+import _ "github.com/BrandonDedolph/euchre/internal/variants/standard" // Auto-registers
+variants.Get("Standard")
 ```
 
 The `Variant` interface defines all configurable rules (stick-the-dealer, going alone, scoring, etc.).

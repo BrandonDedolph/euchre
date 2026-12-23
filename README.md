@@ -41,7 +41,7 @@ make run        # or: go run ./cmd/euchre
 - **Full game vs AI** — authentic Euchre dealt in 2s-and-3s packets, bidding, going alone, and trick play against rule-based opponents
 - **Interactive Tutorial** — play a real, randomly-dealt hand with a coach that narrates every moment, spotlights the recommended card, grades your move, and pops up teachable moments
 - **Polished TUI** — colored HUD with team scoreboards, a contract banner, a play-by-play ticker, card animations, and a responsive layout (with a compact mode for narrow terminals)
-- **Learn to Play** — guided lessons on the rules and strategy
+- **Learn to Play** — guided lessons on the rules, from the deck and bowers to bidding and scoring
 - **Quick Reference** — in-game rules with visual card examples
 - **Variants** — stick-the-dealer and defend-alone, toggleable in setup
 
@@ -55,14 +55,18 @@ Pick **Interactive Tutorial** from the menu to play a genuine hand with a coach 
 
 | Key | Action |
 |-----|--------|
-| `↑↓` or `jk` | Navigate menus |
-| `←→` or `hl` | Select card / suit |
-| `Enter` | Confirm / order up / play / continue |
+| `↑↓` or `jk` | Navigate menus; scroll lessons and Quick Reference (also `PgUp` / `PgDn`) |
+| `←→` or `hl` | Select card / suit; previous / next lesson page; switch Quick Reference tab |
+| `Enter` or `Space` | Confirm / order up / play / continue |
 | `p` | Pass (bidding) |
 | `a` | Order up / call alone |
-| `y` / `n` | Defend alone (when offered) |
+| `c` / `d` / `s` | Call clubs / diamonds / spades directly (second bidding round; for hearts, select it with `←→`) |
+| `y` / `n` | Defend alone / decline (when offered) |
 | `?` | Toggle the controls overlay (in game) |
-| `Esc` | Back / Quit |
+| `1`–`4` | Jump to a Quick Reference tab |
+| `n` / `b` | Next / previous lesson page |
+| `Esc` or `q` | Back; quits from the main menu |
+| `Ctrl+C` | Quit from anywhere |
 
 ## Euchre Basics
 

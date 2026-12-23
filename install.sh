@@ -65,6 +65,20 @@ trap 'rm -rf "$tmp"' EXIT
 info "Downloading $archive ($version)..."
 dlo "$url" "$tmp/$archive" || err "download failed: $url"
 
+info "Verifying checksum..."
+dlo "https://github.com/$REPO/releases/download/${version}/checksums.txt" "$tmp/checksums.txt" \
+  || err "could not download checksums.txt"
+want=$(awk -v f="$archive" '$2 == f { print $1 }' "$tmp/checksums.txt")
+[ -n "$want" ] || err "no checksum listed for $archive"
+if command -v sha256sum >/dev/null 2>&1; then
+  got=$(sha256sum "$tmp/$archive" | cut -d' ' -f1)
+elif command -v shasum >/dev/null 2>&1; then
+  got=$(shasum -a 256 "$tmp/$archive" | cut -d' ' -f1)
+else
+  err "need sha256sum or shasum to verify the download"
+fi
+[ "$got" = "$want" ] || err "checksum mismatch for $archive (expected $want, got $got)"
+
 info "Extracting..."
 tar -xzf "$tmp/$archive" -C "$tmp" || err "extraction failed"
 [ -f "$tmp/$BINARY" ] || err "binary not found in archive"

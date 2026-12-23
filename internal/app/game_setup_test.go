@@ -10,7 +10,7 @@ import (
 // selectDifficulty drives the setup menu to the AI Difficulty item and selects
 // it once, returning the resulting GameSetup state.
 func cycleDifficulty(g *GameSetup) {
-	g.menu.Selected = 4 // AI Difficulty item
+	g.menu.Selected = setupDifficulty
 	g.handleSelect()
 }
 
@@ -19,7 +19,7 @@ func TestGameSetupDifficultyDefaultsToMedium(t *testing.T) {
 	if g.difficulty != ai.DifficultyMedium {
 		t.Fatalf("default difficulty = %v, want Medium", g.difficulty)
 	}
-	if got := g.menu.Items[4].Label; got != "AI Difficulty: Medium" {
+	if got := g.menu.Items[setupDifficulty].Label; got != "AI Difficulty: Medium" {
 		t.Fatalf("default label = %q, want %q", got, "AI Difficulty: Medium")
 	}
 }
@@ -42,7 +42,7 @@ func TestGameSetupDifficultyCycles(t *testing.T) {
 		if g.difficulty != w.diff {
 			t.Errorf("cycle %d: difficulty = %v, want %v", i, g.difficulty, w.diff)
 		}
-		if got := g.menu.Items[4].Label; got != w.label {
+		if got := g.menu.Items[setupDifficulty].Label; got != w.label {
 			t.Errorf("cycle %d: label = %q, want %q", i, got, w.label)
 		}
 	}
@@ -52,7 +52,7 @@ func TestGameSetupStartGameCarriesDifficulty(t *testing.T) {
 	g := NewGameSetup()
 	cycleDifficulty(g) // Medium -> Hard
 
-	g.menu.Selected = 0 // Start Game
+	g.menu.Selected = setupStart
 	_, cmd := g.handleSelect()
 	if cmd == nil {
 		t.Fatal("Start Game produced no command")

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -58,6 +59,7 @@ func (lj *LearningJourney) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		lj.width = msg.Width
 		lj.height = msg.Height
+		lj.scroll = clampScroll(lj.scroll, lj.maxScroll())
 
 	case components.AnimTickMsg:
 		// Handle animation tick
@@ -66,6 +68,10 @@ func (lj *LearningJourney) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.KeyMsg:
+		if d := scrollDelta(msg.String()); d != 0 {
+			lj.scroll = clampScroll(lj.scroll+d, lj.maxScroll())
+			return lj, nil
+		}
 		switch lj.phase {
 		case PhaseWelcome:
 			return lj.updateWelcome(msg)
@@ -83,6 +89,7 @@ func (lj *LearningJourney) updateWelcome(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter", " ":
 		lj.phase = PhaseLessonContent
+		lj.scroll = 0
 		lj.setupVisualSection()
 	case "q", "esc":
 		return lj, Navigate(ScreenMainMenu)
@@ -105,12 +112,6 @@ func (lj *LearningJourney) updateLessonContent(msg tea.KeyMsg) (tea.Model, tea.C
 		return lj.advanceContent()
 	case "left", "h", "b":
 		return lj.goBack()
-	case "up", "k":
-		if lj.scroll > 0 {
-			lj.scroll--
-		}
-	case "down", "j":
-		lj.scroll++
 	case "q", "esc":
 		return lj, Navigate(ScreenMainMenu)
 	}
@@ -119,17 +120,15 @@ func (lj *LearningJourney) updateLessonContent(msg tea.KeyMsg) (tea.Model, tea.C
 
 func (lj *LearningJourney) updateCompletion(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "enter", " ":
-		return lj, Navigate(ScreenMainMenu)
+	case "enter", " ", "p":
+		// The highlighted "Start Playing" button
+		return lj, Navigate(ScreenGameSetup)
 	case "r":
 		// Restart journey
 		lj.phase = PhaseWelcome
 		lj.currentLesson = 0
 		lj.currentSection = 0
 		lj.scroll = 0
-	case "p":
-		// Start playing
-		return lj, Navigate(ScreenGameSetup)
 	case "q", "esc":
 		return lj, Navigate(ScreenMainMenu)
 	}
@@ -164,6 +163,7 @@ func (lj *LearningJourney) advanceContent() (tea.Model, tea.Cmd) {
 
 	// Journey complete!
 	lj.phase = PhaseCompletion
+	lj.scroll = 0
 	lj.visualView = nil
 	lj.animCtrl = nil
 	return lj, nil
@@ -190,6 +190,7 @@ func (lj *LearningJourney) goBack() (tea.Model, tea.Cmd) {
 
 	// At the very beginning - go back to welcome
 	lj.phase = PhaseWelcome
+	lj.scroll = 0
 	lj.visualView = nil
 	lj.animCtrl = nil
 	return lj, nil
@@ -214,12 +215,7 @@ func (lj *LearningJourney) setupVisualSection() {
 		return
 	}
 
-	// Create visual view - use larger size for trump hierarchy
-	boxWidth, boxHeight := 50, 10
-	if visualSection.Visual.Type == tutorial.VisualTrumpHierarchy {
-		boxWidth, boxHeight = 60, 16
-	}
-	lj.visualView = components.NewLessonVisualView(visualSection.Visual, boxWidth, boxHeight)
+	lj.visualView = components.NewLessonVisualView(visualSection.Visual, lessonBoxWidth, lessonBoxMinHeight)
 
 	// If the visual has a sequence, set up the animation controller
 	if len(visualSection.Visual.Sequence) > 0 {
@@ -227,40 +223,57 @@ func (lj *LearningJourney) setupVisualSection() {
 	}
 }
 
+// Lesson content box geometry (inside the border). The width is constant so the
+// box doesn't change size between sections; it only shrinks on narrow terminals.
+const (
+	lessonBoxWidth     = 60
+	lessonBoxMinHeight = 10
+)
+
 // View implements tea.Model
 func (lj *LearningJourney) View() string {
-	width := lj.width
-	height := lj.height
-	if width == 0 {
-		width = 80
-	}
-	if height == 0 {
-		height = 24
-	}
+	width, height := screenSize(lj.width, lj.height)
+	header, body, footer, _ := lj.layout(width, height)
+	return pageScreen(width, height, header, body, footer)
+}
 
-	var header, content, footer string
+// maxScroll returns how far the current page can scroll at the current size.
+func (lj *LearningJourney) maxScroll() int {
+	_, _, _, maxOffset := lj.layout(screenSize(lj.width, lj.height))
+	return maxOffset
+}
 
+// layout renders the current page's parts, along with its maximum scroll offset.
+func (lj *LearningJourney) layout(width, height int) (header, body, footer string, maxOffset int) {
 	switch lj.phase {
-	case PhaseWelcome:
-		header, content, footer = lj.renderWelcomeParts(width - 4)
 	case PhaseLessonContent:
-		header, content, footer = lj.renderLessonContentParts(width - 4)
+		return lj.layoutLesson(width, height)
 	case PhaseCompletion:
-		header, content, footer = lj.renderCompletionParts(width - 4)
+		return lj.layoutSimple(height, "", lj.completionTitle(), lj.completionBody(),
+			"Enter: Play game • r: Review lessons • Esc: Main menu")
+	default:
+		return lj.layoutSimple(height, lj.welcomeCards(), lj.welcomeTitle(), lj.welcomeBody(),
+			"Enter: Start • Esc: Back to menu")
 	}
+}
 
-	// Calculate content area height
-	headerHeight := lipgloss.Height(header)
-	footerHeight := lipgloss.Height(footer)
-	contentHeight := height - headerHeight - footerHeight - 2 // spacing
-
-	// Center horizontally, but anchor to the top of the middle area. Lesson
-	// sections have different heights; top-anchoring keeps the content's top edge
-	// fixed so it doesn't jump up and down as you move between sections.
-	centeredContent := lipgloss.Place(width, contentHeight, lipgloss.Center, lipgloss.Top, content)
-
-	// Assemble: header at top, content in middle, footer at bottom
-	return header + "\n" + centeredContent + "\n" + footer
+// layoutSimple lays out a page without a content box: the decoration is shown
+// only when there is room for it, and the body scrolls if it still doesn't fit.
+func (lj *LearningJourney) layoutSimple(height int, decoration, title, content, help string) (header, body, footer string, maxOffset int) {
+	header = title
+	footer = theme.Current.Help.Render(help)
+	rows := height - lipgloss.Height(header) - lipgloss.Height(footer)
+	if decoration != "" {
+		if extra := lipgloss.Height(decoration) + 1; lipgloss.Height(content) <= rows-extra {
+			header = lipgloss.JoinVertical(lipgloss.Center, decoration, "", title)
+			rows -= extra
+		}
+	}
+	window, hint, maxOffset := fitScroll(content, rows, lj.scroll)
+	if hint != "" {
+		window = lipgloss.JoinVertical(lipgloss.Center, window, hint)
+	}
+	return header, window, footer, maxOffset
 }
 
 func (lj *LearningJourney) renderSectionProgress(total, current int) string {
@@ -281,183 +294,132 @@ func (lj *LearningJourney) renderSectionProgress(total, current int) string {
 	return progressStyle.Render(bar) + theme.Current.Muted.Render(" Section "+string(rune('0'+current+1))+" of "+string(rune('0'+total)))
 }
 
-// renderWelcomeParts returns header, content, footer for welcome phase
-func (lj *LearningJourney) renderWelcomeParts(width int) (string, string, string) {
-	// Header: decorative cards + title + tagline
-	decorativeCards := []engine.Card{
-		{Suit: engine.Spades, Rank: engine.Jack},
-		{Suit: engine.Hearts, Rank: engine.Jack},
-		{Suit: engine.Diamonds, Rank: engine.Jack},
-		{Suit: engine.Clubs, Rank: engine.Jack},
+// welcomeCards renders the four jacks that decorate the welcome page.
+func (lj *LearningJourney) welcomeCards() string {
+	suits := []engine.Suit{engine.Spades, engine.Hearts, engine.Diamonds, engine.Clubs}
+	views := make([]string, len(suits))
+	for i, suit := range suits {
+		views[i] = components.NewCardView(engine.Card{Suit: suit, Rank: engine.Jack}).Render()
 	}
-	cardViews := make([]string, len(decorativeCards))
-	for i, card := range decorativeCards {
-		cv := components.NewCardView(card)
-		cardViews[i] = cv.Render()
-	}
-	cardRow := lipgloss.JoinHorizontal(lipgloss.Top, cardViews...)
+	return lipgloss.JoinHorizontal(lipgloss.Top, views...)
+}
 
-	titleStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#3498DB")).
-		Bold(true)
-	title := titleStyle.Render("Learn to Play Euchre")
-	tagline := theme.Current.LessonText.Render("Master America's favorite trick-taking card game")
+func (lj *LearningJourney) welcomeTitle() string {
+	return lipgloss.JoinVertical(lipgloss.Center,
+		theme.Current.Primary.Bold(true).Render("Learn to Play Euchre"),
+		theme.Current.LessonText.Render("Master America's favorite trick-taking card game"))
+}
 
-	header := lipgloss.PlaceHorizontal(width, lipgloss.Center, cardRow) + "\n\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, title) + "\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, tagline)
-
-	// Content: lesson list + time + button
-	var lessonList strings.Builder
-	numberStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#3498DB")).
-		Bold(true)
-	lessonTitleStyle := theme.Current.LessonText
-
+// welcomeBody renders the lesson list, time estimate and start button.
+func (lj *LearningJourney) welcomeBody() string {
+	numberStyle := theme.Current.Primary.Bold(true)
+	rows := make([]string, len(lj.allLessons))
 	for i, lesson := range lj.allLessons {
-		num := numberStyle.Render(string(rune('1'+i)) + ".")
-		lessonList.WriteString("   " + num + " " + lessonTitleStyle.Render(lesson.Title) + "\n")
+		rows[i] = numberStyle.Render(fmt.Sprintf("%d.", i+1)) + " " + theme.Current.LessonText.Render(lesson.Title)
 	}
-
-	contentBox := lipgloss.NewStyle().
+	list := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#3498DB")).
-		Padding(1, 2).
-		Render(lessonList.String())
+		BorderForeground(theme.ColBlue).
+		Padding(1, 4).
+		Render(strings.Join(rows, "\n"))
 
-	timeEstimate := theme.Current.Muted.Render("◷ About 10 minutes")
+	return lipgloss.JoinVertical(lipgloss.Center,
+		list,
+		"",
+		theme.Current.Muted.Render("◷ About 10 minutes"),
+		"",
+		journeyButton("▶ Start Learning"),
+	)
+}
 
-	buttonStyle := lipgloss.NewStyle().
+// journeyButton renders the action that Enter triggers on a page.
+func journeyButton(label string) string {
+	return lipgloss.NewStyle().
 		Foreground(lipgloss.Color("#FFFFFF")).
 		Background(lipgloss.Color("#27AE60")).
 		Padding(0, 4).
-		Bold(true)
-	button := buttonStyle.Render("▶ Start Learning")
-
-	content := lipgloss.PlaceHorizontal(width, lipgloss.Center, contentBox) + "\n\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, timeEstimate) + "\n\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, button)
-
-	// Footer: help text
-	footer := lipgloss.PlaceHorizontal(width, lipgloss.Center,
-		theme.Current.Help.Render("Enter: Start • Esc: Back to menu"))
-
-	return header, content, footer
+		Bold(true).
+		Render(label)
 }
 
-// renderLessonContentParts returns header, content, footer for lesson phase
-func (lj *LearningJourney) renderLessonContentParts(width int) (string, string, string) {
+// layoutLesson lays out one lesson section. The section title, progress and
+// navigation hints stay put; only the inside of the content box scrolls.
+func (lj *LearningJourney) layoutLesson(width, height int) (header, body, footer string, maxOffset int) {
 	if len(lj.allLessons) == 0 {
-		return "", "No lessons available", ""
+		return "", "No lessons available", theme.Current.Help.Render("Esc: Exit"), 0
 	}
-
 	lesson := lj.allLessons[lj.currentLesson]
 
-	// Header: progress + lesson label
 	progress := components.NewJourneyProgress(len(lj.allLessons), lj.currentLesson)
-	progressStr := progress.Render()
-	lessonLabel := theme.Current.Primary.Render(
-		strings.Repeat(" ", 4) + "Lesson " + string(rune('0'+lj.currentLesson+1)) + " of " + string(rune('0'+len(lj.allLessons))))
+	header = lipgloss.JoinVertical(lipgloss.Center,
+		progress.Render(),
+		theme.Current.Primary.Render(fmt.Sprintf("Lesson %d of %d", lj.currentLesson+1, len(lj.allLessons))))
 
-	header := lipgloss.PlaceHorizontal(width, lipgloss.Center, progressStr) + "\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, lessonLabel)
+	boxWidth := max(min(lessonBoxWidth, width-2), 10)
+	textWidth := boxWidth - 4 // horizontal padding
+	title, content := lj.sectionContent(lesson, textWidth)
 
-	// Footer: help text
-	footer := lipgloss.PlaceHorizontal(width, lipgloss.Center,
-		theme.Current.Help.Render("←/→: Navigate • ↑/↓: Scroll • Esc: Exit"))
-
-	// Content varies based on whether lesson has visuals
-	var content string
-	if lesson.HasVisuals() {
-		content = lj.renderVisualLessonBody(width, lesson)
-	} else {
-		content = lj.renderTextLessonBody(width, lesson)
+	// Rows left for the inside of the box after the header, footer, section
+	// title, borders, section progress and navigation hints.
+	rows := max(height-lipgloss.Height(header)-6, 1)
+	vPad := 1
+	if lipgloss.Height(content)+2*vPad > rows {
+		vPad = 0 // spend the padding on content before resorting to scrolling
 	}
+	window, hint, maxOffset := fitScroll(content, rows-2*vPad, lj.scroll)
 
-	return header, content, footer
+	minHeight := min(lessonBoxMinHeight, rows)
+	if hint != "" {
+		minHeight = 0 // a scrolling box already fills the space
+	}
+	box := lipgloss.NewStyle().
+		Width(boxWidth).
+		Height(minHeight).
+		Padding(vPad, 2).
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(theme.ColBlue).
+		Render(window)
+
+	parts := []string{theme.Current.Primary.Bold(true).Render(title), box}
+	help := "←/→: Navigate • Esc: Exit"
+	if hint != "" {
+		parts = append(parts, hint)
+		help = "←/→: Navigate • ↑/↓: Scroll • Esc: Exit"
+	}
+	parts = append(parts,
+		lj.renderSectionProgress(lesson.SectionCount(), lj.currentSection),
+		lj.renderNavHints(lesson))
+
+	return header, lipgloss.JoinVertical(lipgloss.Center, parts...), theme.Current.Help.Render(help), maxOffset
 }
 
-// renderTextLessonBody renders the body content for text-based lessons
-func (lj *LearningJourney) renderTextLessonBody(width int, lesson *tutorial.Lesson) string {
-	section := lesson.Sections[lj.currentSection]
-
-	sectionTitleStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#3498DB")).
-		Bold(true)
-	sectionTitle := sectionTitleStyle.Render(section.Title)
-
-	boxWidth := 50
-	boxHeight := 10
-	contentStyle := lipgloss.NewStyle().
-		Width(boxWidth).
-		Height(boxHeight).
-		Padding(1, 2).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#3498DB"))
-
-	lines := strings.Split(section.Content, "\n")
-	if lj.scroll > 0 && lj.scroll < len(lines) {
-		lines = lines[lj.scroll:]
-	}
-	contentText := strings.Join(lines, "\n")
-	contentText = colorizeCards(contentText)
-	contentBox := contentStyle.Render(contentText)
-
-	sectionProgress := lj.renderSectionProgress(len(lesson.Sections), lj.currentSection)
-	navHints := lj.renderNavHints(lesson)
-
-	return lipgloss.PlaceHorizontal(width, lipgloss.Center, sectionTitle) + "\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, contentBox) + "\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, sectionProgress) + "\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, navHints)
-}
-
-// renderVisualLessonBody renders the body content for visual lessons
-func (lj *LearningJourney) renderVisualLessonBody(width int, lesson *tutorial.Lesson) string {
-	visualSection := lesson.GetVisualSection(lj.currentSection)
-	if visualSection == nil {
-		return "No section available"
+// sectionContent returns the current section's title and its content, wrapped to
+// textWidth, for both text and visual lessons.
+func (lj *LearningJourney) sectionContent(lesson *tutorial.Lesson, textWidth int) (title, content string) {
+	wrap := func(s string) string {
+		return lipgloss.NewStyle().Width(textWidth).Render(colorizeCards(s))
 	}
 
-	sectionTitleStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#3498DB")).
-		Bold(true)
-	sectionTitle := sectionTitleStyle.Render(visualSection.Title)
-
-	boxWidth := 50
-	boxHeight := 10
-	if visualSection.Visual != nil && visualSection.Visual.Type == tutorial.VisualTrumpHierarchy {
-		boxWidth = 60
-		boxHeight = 16
+	if section := lesson.GetSection(lj.currentSection); section != nil {
+		return section.Title, wrap(section.Content)
+	}
+	section := lesson.GetVisualSection(lj.currentSection)
+	if section == nil {
+		return "", "No section available"
 	}
 
-	contentStyle := lipgloss.NewStyle().
-		Width(boxWidth).
-		Height(boxHeight).
-		Padding(1, 2).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#3498DB"))
-
-	var contentParts []string
-	if visualSection.TextBefore != "" {
-		contentParts = append(contentParts, colorizeCards(visualSection.TextBefore))
+	var parts []string
+	if section.TextBefore != "" {
+		parts = append(parts, wrap(section.TextBefore))
 	}
 	if lj.visualView != nil {
-		contentParts = append(contentParts, lj.visualView.Render())
+		lj.visualView.Width = textWidth
+		parts = append(parts, lipgloss.PlaceHorizontal(textWidth, lipgloss.Center, lj.visualView.Render()))
 	}
-	if visualSection.TextAfter != "" {
-		contentParts = append(contentParts, colorizeCards(visualSection.TextAfter))
+	if section.TextAfter != "" {
+		parts = append(parts, wrap(section.TextAfter))
 	}
-
-	contentBox := contentStyle.Render(strings.Join(contentParts, "\n\n"))
-
-	sectionProgress := lj.renderSectionProgress(lesson.SectionCount(), lj.currentSection)
-	navHints := lj.renderNavHints(lesson)
-
-	return lipgloss.PlaceHorizontal(width, lipgloss.Center, sectionTitle) + "\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, contentBox) + "\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, sectionProgress) + "\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, navHints)
+	return section.Title, strings.Join(parts, "\n\n")
 }
 
 // renderNavHints returns navigation hints based on current position
@@ -474,51 +436,29 @@ func (lj *LearningJourney) renderNavHints(lesson *tutorial.Lesson) string {
 	return theme.Current.Muted.Render(navHints)
 }
 
-// renderCompletionParts returns header, content, footer for completion phase
-func (lj *LearningJourney) renderCompletionParts(width int) (string, string, string) {
-	// Header: title
-	titleStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#27AE60")).
-		Bold(true)
-	title := titleStyle.Render("Journey Complete!")
+func (lj *LearningJourney) completionTitle() string {
+	return theme.Current.Success.Bold(true).Render("Journey Complete!")
+}
 
-	header := lipgloss.PlaceHorizontal(width, lipgloss.Center, title)
-
-	// Content: message + progress + button
-	message := theme.Current.LessonText.Render(`Congratulations!
+// completionBody renders the congratulations, progress and play button.
+func (lj *LearningJourney) completionBody() string {
+	message := theme.Current.LessonText.Align(lipgloss.Center).Render(`Congratulations!
 
 You've completed all the lessons and
 are ready to play Euchre!`)
 
-	progress := components.NewJourneyProgress(len(lj.allLessons), len(lj.allLessons))
-	progressStr := progress.RenderCompact()
+	n := len(lj.allLessons)
+	checks := strings.TrimSpace(strings.Repeat("✓   ", n))
 
-	checkStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#27AE60"))
-	checks := ""
-	for i := 0; i < len(lj.allLessons); i++ {
-		checks += checkStyle.Render("✓")
-		if i < len(lj.allLessons)-1 {
-			checks += "   "
-		}
-	}
-
-	buttonStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#FFFFFF")).
-		Background(lipgloss.Color("#27AE60")).
-		Padding(0, 3).
-		Bold(true)
-	button := buttonStyle.Render("Start Playing")
-
-	content := lipgloss.PlaceHorizontal(width, lipgloss.Center, message) + "\n\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, progressStr) + "\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, checks) + "\n\n" +
-		lipgloss.PlaceHorizontal(width, lipgloss.Center, button)
-
-	// Footer: help text
-	footer := lipgloss.PlaceHorizontal(width, lipgloss.Center,
-		theme.Current.Help.Render("Enter: Main menu • p: Play game • r: Review lessons"))
-
-	return header, content, footer
+	return lipgloss.JoinVertical(lipgloss.Center,
+		"",
+		message,
+		"",
+		components.NewJourneyProgress(n, n).RenderCompact(),
+		theme.Current.Success.Render(checks),
+		"",
+		journeyButton("▶ Start Playing"),
+	)
 }
 
 // colorizeCards applies red coloring to hearts/diamonds and their card notations

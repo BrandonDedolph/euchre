@@ -15,17 +15,28 @@ import (
 var version = "dev"
 
 func main() {
-	cliApp := &cli.App{
+	if err := newCLI(runTUI).Run(os.Args); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// newCLI builds the command-line interface. launch runs the TUI from the given
+// opening model; tests replace it to avoid needing a terminal.
+func newCLI(launch func(tea.Model) error) *cli.App {
+	return &cli.App{
 		Name:    "euchre",
 		Usage:   "Learn and play the classic Euchre card game",
 		Version: version,
-		Action:  runTUI,
+		Action: noArgs(func(*cli.Context) error {
+			return launch(app.New())
+		}),
 		Commands: []*cli.Command{
 			{
 				Name:    "rules",
 				Aliases: []string{"r"},
 				Usage:   "Display Euchre rules",
-				Action:  showRules,
+				Action:  noArgs(showRules),
 				Subcommands: []*cli.Command{
 					{
 						Name:   "trump",
@@ -45,22 +56,31 @@ func main() {
 				},
 			},
 			{
-				Name:   "play",
-				Usage:  "Start a game immediately",
-				Action: runTUI,
+				Name:  "play",
+				Usage: "Start a game immediately",
+				Action: noArgs(func(*cli.Context) error {
+					return launch(app.NewPlaying())
+				}),
 			},
 		},
 	}
+}
 
-	if err := cliApp.Run(os.Args); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+// noArgs rejects leftover arguments. The cli package hands unknown commands to
+// the parent's action as plain arguments, so without this a typo would silently
+// run that action.
+func noArgs(action cli.ActionFunc) cli.ActionFunc {
+	return func(c *cli.Context) error {
+		if c.NArg() > 0 {
+			return fmt.Errorf("unknown command %q (run 'euchre --help' for usage)", c.Args().First())
+		}
+		return action(c)
 	}
 }
 
-// runTUI starts the TUI application
-func runTUI(c *cli.Context) error {
-	p := tea.NewProgram(app.New(), tea.WithAltScreen())
+// runTUI runs the TUI application from the given opening model.
+func runTUI(model tea.Model) error {
+	p := tea.NewProgram(model, tea.WithAltScreen())
 	_, err := p.Run()
 	return err
 }
@@ -98,6 +118,7 @@ Note: The Left Bower is considered part of the trump suit!
 PLAY
 ----
 1. Player left of dealer leads first trick
+   (left of the lone player, if someone goes alone)
 2. Must follow suit if able
 3. Highest card of led suit wins (unless trumped)
 4. Winner of trick leads next

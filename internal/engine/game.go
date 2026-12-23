@@ -24,6 +24,7 @@ type GameConfig struct {
 	TargetScore int
 	DeckConfig  DeckConfig
 	Rules       Rules
+	Dealer      int // seat that deals first
 }
 
 // DefaultGameConfig returns the standard 4-player Euchre configuration
@@ -56,17 +57,22 @@ func NewGame(config GameConfig) *Game {
 		deckConfig:   config.DeckConfig,
 		rules:        config.Rules,
 		scores:       make([]int, numTeams),
-		dealer:       0,
+		dealer:       config.Dealer,
 		deck:         config.DeckConfig.CreateDeck(),
 		roundHistory: make([]RoundResult, 0),
 	}
 }
 
-// StartRound begins a new round
-func (g *Game) StartRound() {
+// StartRound deals a new round. It returns an error, leaving the game untouched,
+// if the game is over or a round is still in progress.
+func (g *Game) StartRound() error {
+	if !g.NeedsNewRound() {
+		return PlayError("cannot start a round: the game is over or a round is in progress")
+	}
 	g.deck = g.deckConfig.CreateDeck()
 	g.currentRound = NewRoundWithRules(g.numPlayers, g.dealer, g.rules)
 	g.currentRound.Deal(g.deck)
+	return nil
 }
 
 // Round returns the current round
@@ -75,7 +81,7 @@ func (g *Game) Round() *Round {
 }
 
 // IsMisdeal returns true if the current round ended as a throw-in (all passed in
-// round 2). A misdeal is not scored and the same dealer re-deals.
+// round 2). A misdeal is not scored and the next dealer deals.
 func (g *Game) IsMisdeal() bool {
 	return g.currentRound != nil && g.currentRound.IsMisdeal()
 }
@@ -154,12 +160,10 @@ func (g *Game) ApplyAction(action Action) error {
 }
 
 func (g *Game) endRound() {
-	// A misdeal (round-2 throw-in) is not scored, not recorded, and the same
-	// dealer re-deals. Leave dealer and scores unchanged.
-	//
-	// Same-dealer re-deal is an intentional convention choice: it follows the
-	// World Euchre Federation / euchre.com rules. Note that pagat.com instead
-	// passes the deal to the next dealer on a throw-in; we deliberately do not.
+	// The deal passes to the left after every hand, including a throw-in.
+	g.dealer = NextPlayer(g.dealer, g.numPlayers)
+
+	// A misdeal (round-2 throw-in) is neither scored nor recorded.
 	if g.currentRound.IsMisdeal() {
 		return
 	}
@@ -175,9 +179,6 @@ func (g *Game) endRound() {
 		defenderTeam := 1 - result.Makers
 		g.scores[defenderTeam] += result.DefendPoints
 	}
-
-	// Advance dealer for next round
-	g.dealer = NextPlayer(g.dealer, g.numPlayers)
 }
 
 // IsOver returns true if the game is finished

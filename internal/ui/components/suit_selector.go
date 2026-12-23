@@ -2,12 +2,13 @@ package components
 
 import (
 	"github.com/BrandonDedolph/euchre/internal/engine"
+	"github.com/BrandonDedolph/euchre/internal/ui/theme"
 	"github.com/charmbracelet/lipgloss"
 )
 
 // SuitSelector represents a visual suit selection UI
 type SuitSelector struct {
-	Selected    int  // 0=Spades, 1=Hearts, 2=Diamonds, 3=Clubs
+	Selected    int         // 0=Spades, 1=Hearts, 2=Diamonds, 3=Clubs
 	ExcludeSuit engine.Suit // Suit to exclude (turned card suit in round 2)
 }
 
@@ -83,11 +84,11 @@ func (s *SuitSelector) Render() string {
 		name := suit.String()
 
 		// Determine colors
-		var fgColor lipgloss.Color
+		var fgColor lipgloss.TerminalColor
 		if suit == engine.Hearts || suit == engine.Diamonds {
 			fgColor = lipgloss.Color("#E74C3C") // Red
 		} else {
-			fgColor = lipgloss.Color("#FFF8E7") // Cream white for black suits
+			fgColor = theme.ColText // body text color, legible on light and dark
 		}
 
 		var style lipgloss.Style
@@ -96,8 +97,7 @@ func (s *SuitSelector) Render() string {
 			style = lipgloss.NewStyle().
 				Foreground(lipgloss.Color("#FFFFFF")).
 				Background(lipgloss.Color("#3498DB")).
-				Bold(true).
-				Padding(0, 1)
+				Bold(true)
 		} else {
 			// Normal style
 			style = lipgloss.NewStyle().
@@ -105,7 +105,13 @@ func (s *SuitSelector) Render() string {
 				Padding(0, 1)
 		}
 
-		parts = append(parts, style.Render(symbol+" "+name))
+		// Brackets mark the selection without relying on color. They take the
+		// place of the padding, so moving the cursor never shifts the row.
+		label := symbol + " " + name
+		if i == s.Selected {
+			label = "[" + label + "]"
+		}
+		parts = append(parts, style.Render(label))
 	}
 
 	// Join with spacing

@@ -98,10 +98,10 @@ func TestPlayTip_VoidTrump_OpponentWinning_Steal(t *testing.T) {
 
 // --- H3: positional play clues ---
 
-func TestPositionClue_ThirdHandHigh(t *testing.T) {
+func TestPositionClue_ThirdHandWins(t *testing.T) {
 	got := positionClue(2, false, true)
-	if !strings.Contains(got, "Third hand high") {
-		t.Errorf("3rd hand, opp winning, can win → third hand high: %q", got)
+	if !strings.Contains(got, "Playing third, try to win it") {
+		t.Errorf("3rd hand, opp winning, can win → win it: %q", got)
 	}
 }
 
@@ -146,10 +146,10 @@ func TestTrumpSeen(t *testing.T) {
 
 // --- M2: maker vs defender stake framing ---
 
-func TestStakeClue_DefenderStopsEuchre(t *testing.T) {
+func TestStakeClue_DefenderStopsMakers(t *testing.T) {
 	mc := makerContext{isMaker: false, theirTricks: 2}
-	if got := mc.stakeClue(); !strings.Contains(got, "stops the euchre") {
-		t.Errorf("defender with opp at 2 should warn about euchre: %q", got)
+	if got := mc.stakeClue(); strings.Contains(got, "euchre") || !strings.Contains(got, "stop them") {
+		t.Errorf("defender with makers at 2 stops them making it, not a euchre: %q", got)
 	}
 }
 
@@ -236,8 +236,8 @@ func TestLeadTip_OffAce(t *testing.T) {
 	trump := engine.Spades
 	s := handShape{trump: 1, offAces: 1}
 	got := leadTipText(card(engine.Hearts, engine.Ace), trump, s, 0)
-	if !strings.Contains(got, "sure off-suit ace") {
-		t.Errorf("leading an off-ace should mention cashing a sure trick: %q", got)
+	if strings.Contains(got, "sure") || !strings.Contains(got, "only a trump can beat") {
+		t.Errorf("an off-ace can be trumped, so it must not be called sure: %q", got)
 	}
 }
 
@@ -264,12 +264,12 @@ func TestLeadTip_BossAceThreshold(t *testing.T) {
 	}
 }
 
-func TestLeadTip_LowTrumpPreservesBowers(t *testing.T) {
+func TestLeadTip_OnlyTrump(t *testing.T) {
 	trump := engine.Spades
 	s := handShape{trump: 1}
 	got := leadTipText(card(engine.Spades, engine.Nine), trump, s, 0)
-	if !strings.Contains(got, "preserve your bowers") {
-		t.Errorf("single low trump lead should mention preserving bowers: %q", got)
+	if strings.Contains(got, "bowers") || !strings.Contains(got, "only trump") {
+		t.Errorf("a lone trump leaves no bowers to preserve: %q", got)
 	}
 }
 

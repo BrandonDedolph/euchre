@@ -145,7 +145,7 @@ func TestHandChipsPerPhase(t *testing.T) {
 		}
 	}
 	mustContain(engine.PhaseBidRound1, true, "Order up", "Pass", "Alone")
-	mustContain(engine.PhaseBidRound2, true, "Call", "Pass")
+	mustContain(engine.PhaseBidRound2, true, "Call", "Pass", "Alone")
 	mustContain(engine.PhaseDefendAlone, true, "Defend alone", "Decline")
 
 	if chips := g.handChips(engine.PhaseBidRound1, false); chips != "" {

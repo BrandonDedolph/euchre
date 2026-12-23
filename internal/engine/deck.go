@@ -30,24 +30,6 @@ func NewStandardDeck() *Deck {
 	return &Deck{cards: cards}
 }
 
-// NewDeck32 creates a 32-card Euchre deck (7, 8, 9, 10, J, Q, K, A of each suit)
-// Used in some regional variants like New Zealand
-func NewDeck32() *Deck {
-	cards := make([]Card, 0, 32)
-	suits := []Suit{Clubs, Diamonds, Hearts, Spades}
-	// Note: We'd need to add Seven and Eight ranks for this
-	// For now, using Nine as minimum
-	ranks := []Rank{Nine, Ten, Jack, Queen, King, Ace}
-
-	for _, suit := range suits {
-		for _, rank := range ranks {
-			cards = append(cards, NewCard(suit, rank))
-		}
-	}
-
-	return &Deck{cards: cards}
-}
-
 // NewBritishDeck creates a 25-card deck with a Joker (Benny)
 func NewBritishDeck() *Deck {
 	deck := NewStandardDeck()

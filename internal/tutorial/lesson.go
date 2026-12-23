@@ -32,13 +32,13 @@ func (c Category) String() string {
 
 // Lesson represents a single tutorial lesson
 type Lesson struct {
-	ID            string
-	Title         string
-	Description   string
-	Category      Category
-	Order         int
-	Prerequisites []string // Lesson IDs that must be completed first
-	Sections      []Section
+	ID             string
+	Title          string
+	Description    string
+	Category       Category
+	Order          int
+	Prerequisites  []string // Lesson IDs that must be completed first
+	Sections       []Section
 	VisualSections []VisualSection // Visual demonstration sections (optional, takes precedence)
 }
 

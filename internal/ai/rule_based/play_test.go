@@ -12,7 +12,7 @@ func TestPlayStrategy_SelectPlay_Leading(t *testing.T) {
 
 	// Hand with multiple trumps - should lead trump
 	hand := []engine.Card{
-		{Suit: engine.Hearts, Rank: engine.Jack},  // Right bower
+		{Suit: engine.Hearts, Rank: engine.Jack}, // Right bower
 		{Suit: engine.Hearts, Rank: engine.Ace},
 		{Suit: engine.Spades, Rank: engine.Ace},
 		{Suit: engine.Clubs, Rank: engine.King},
@@ -33,8 +33,8 @@ func TestPlayStrategy_SelectPlay_LeadingAce(t *testing.T) {
 
 	// Hand with only one trump but off-suit ace
 	hand := []engine.Card{
-		{Suit: engine.Hearts, Rank: engine.Nine},  // Only trump
-		{Suit: engine.Spades, Rank: engine.Ace},   // Off-suit ace
+		{Suit: engine.Hearts, Rank: engine.Nine}, // Only trump
+		{Suit: engine.Spades, Rank: engine.Ace},  // Off-suit ace
 		{Suit: engine.Clubs, Rank: engine.King},
 		{Suit: engine.Diamonds, Rank: engine.Queen},
 	}
@@ -105,8 +105,8 @@ func TestPlayStrategy_SelectPlay_Trumping(t *testing.T) {
 
 	// Player 0's hand - void in spades, has trumps
 	hand := []engine.Card{
-		{Suit: engine.Hearts, Rank: engine.Nine},  // Low trump
-		{Suit: engine.Hearts, Rank: engine.Ace},   // High trump
+		{Suit: engine.Hearts, Rank: engine.Nine}, // Low trump
+		{Suit: engine.Hearts, Rank: engine.Ace},  // High trump
 		{Suit: engine.Clubs, Rank: engine.King},
 	}
 
@@ -173,9 +173,9 @@ func TestPlayStrategy_SelectPlay_MustFollowSuit(t *testing.T) {
 
 	// Hand with one spade and better off-suit cards
 	hand := []engine.Card{
-		{Suit: engine.Spades, Rank: engine.Nine},  // Must play this
-		{Suit: engine.Hearts, Rank: engine.Jack},  // Right bower - can't play
-		{Suit: engine.Clubs, Rank: engine.Ace},    // Can't play
+		{Suit: engine.Spades, Rank: engine.Nine}, // Must play this
+		{Suit: engine.Hearts, Rank: engine.Jack}, // Right bower - can't play
+		{Suit: engine.Clubs, Rank: engine.Ace},   // Can't play
 	}
 
 	play := strategy.SelectPlay(hand, trick, 0, trump)
@@ -197,8 +197,8 @@ func TestPlayStrategy_Discard(t *testing.T) {
 
 	// Only off-suit cards
 	hand := []engine.Card{
-		{Suit: engine.Clubs, Rank: engine.Ace},   // Keep high cards
-		{Suit: engine.Clubs, Rank: engine.Nine},  // Discard low
+		{Suit: engine.Clubs, Rank: engine.Ace},  // Keep high cards
+		{Suit: engine.Clubs, Rank: engine.Nine}, // Discard low
 		{Suit: engine.Diamonds, Rank: engine.Ten},
 	}
 

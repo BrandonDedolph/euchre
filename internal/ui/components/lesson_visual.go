@@ -61,6 +61,9 @@ func (v *LessonVisualView) Render() string {
 	// Add caption if present
 	if v.Element.Caption != "" {
 		captionStyle := theme.Current.Muted.Italic(true).Align(lipgloss.Center)
+		if v.Width > 0 && lipgloss.Width(v.Element.Caption) > v.Width {
+			captionStyle = captionStyle.Width(v.Width) // wrap to the lesson box
+		}
 		caption := captionStyle.Render(v.Element.Caption)
 		content = lipgloss.JoinVertical(lipgloss.Center, content, "", caption)
 	}
@@ -181,11 +184,12 @@ func (v *LessonVisualView) renderComparison() string {
 		return ""
 	}
 
-	// Assume first half is left, second half is right
-	mid := len(v.Element.Cards) / 2
-	if mid == 0 {
-		mid = 1
+	// Split where the element says to; without a count, split evenly.
+	mid := v.Element.LeftCount
+	if mid <= 0 {
+		mid = max(len(v.Element.Cards)/2, 1)
 	}
+	mid = min(mid, len(v.Element.Cards))
 
 	leftCards := v.Element.Cards[:mid]
 	rightCards := v.Element.Cards[mid:]
@@ -242,33 +246,23 @@ func (v *LessonVisualView) renderTrickDemo() string {
 	}
 
 	// Static trick display - show all cards
-	return v.renderTrickArea(v.Element.Cards)
+	return v.renderTrickArea(allSeats(v.Element.Cards))
 }
 
 // renderSequenceStep renders the current step of an animation sequence
 func (v *LessonVisualView) renderSequenceStep() string {
 	if v.SequenceIndex >= len(v.Element.Sequence) {
 		// Show final state with all cards
-		return v.renderTrickArea(v.Element.Cards)
+		return v.renderTrickArea(allSeats(v.Element.Cards))
 	}
 
-	// Collect cards played so far
-	var cardsPlayed []engine.Card
-	var positions []int
+	// Collect the cards played so far, by seat
+	trickCards := make(map[int]engine.Card)
 
 	for i := 0; i <= v.SequenceIndex; i++ {
 		step := v.Element.Sequence[i]
 		if step.Action == tutorial.ActionPlay {
-			cardsPlayed = append(cardsPlayed, step.Card)
-			positions = append(positions, step.PlayerIdx)
-		}
-	}
-
-	// Build the trick area with only played cards
-	trickCards := make([]engine.Card, 4)
-	for i, card := range cardsPlayed {
-		if i < len(positions) {
-			trickCards[positions[i]] = card
+			trickCards[step.PlayerIdx] = step.Card
 		}
 	}
 
@@ -285,8 +279,19 @@ func (v *LessonVisualView) renderSequenceStep() string {
 	return trick
 }
 
-// renderTrickArea renders 4 cards in a compass layout
-func (v *LessonVisualView) renderTrickArea(cards []engine.Card) string {
+// allSeats assigns cards to seats in order (0=you, 1=left, 2=partner, 3=right).
+func allSeats(cards []engine.Card) map[int]engine.Card {
+	seats := make(map[int]engine.Card, len(cards))
+	for i, c := range cards {
+		seats[i] = c
+	}
+	return seats
+}
+
+// renderTrickArea renders up to 4 cards, keyed by seat, in a compass layout.
+// Seats missing from the map are left blank. Presence is what marks a seat as
+// empty: the zero engine.Card is a real card, the 9♣.
+func (v *LessonVisualView) renderTrickArea(cards map[int]engine.Card) string {
 	// Layout:
 	//     [Partner/Top]
 	// [Left]         [Right]
@@ -305,17 +310,8 @@ func (v *LessonVisualView) renderTrickArea(cards []engine.Card) string {
 
 	// Render each position's card
 	renderPos := func(idx int) string {
-		// Check if card exists and is not the zero value
-		// (zero value would be Clubs+Nine, but we check if it's an intentional card)
-		if idx < len(cards) {
-			card := cards[idx]
-			// A zero-value card has Suit=Clubs(0) and Rank=Nine(0)
-			// Consider it empty only if it matches exactly
-			emptyCard := engine.Card{}
-			if card != emptyCard {
-				cv := NewCardView(card)
-				return cv.Render()
-			}
+		if card, ok := cards[idx]; ok {
+			return NewCardView(card).Render()
 		}
 		return emptyCardBlock
 	}
@@ -427,7 +423,8 @@ func (v *LessonVisualView) renderTableLayout() string {
 	renderPlayer := func(idx int) string {
 		p := players[idx]
 		style := posStyle(p)
-		boxStyle := theme.Current.Border.Width(12).Align(lipgloss.Center)
+		// No vertical padding: three stacked seats have to fit a short terminal.
+		boxStyle := theme.Current.Border.Padding(0, 1).Width(14).Align(lipgloss.Center)
 		return boxStyle.Render(style.Render(p.Label))
 	}
 

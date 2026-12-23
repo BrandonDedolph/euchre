@@ -132,7 +132,7 @@ func (v *DemoTableView) Render() string {
 		}
 
 		renderCard := func(idx int) string {
-			if v.ShowCards[idx] && v.TrickCards[idx].Rank != 0 {
+			if v.ShowCards[idx] {
 				cv := NewCardView(v.TrickCards[idx])
 				if v.WinnerPos == idx {
 					cv.Style = CardStylePlayable
